@@ -3,7 +3,7 @@
 
 export type Height = 1080 | 720 | 480 | 360
 export type EngineKind = 'native' | 'hlsjs' | 'hlsjs-mms' | 'swap'
-export type SubsKind = 'none' | 'native' | 'custom' | 'hls'
+export type SubsKind = 'none' | 'native' | 'custom' | 'hls' | 'frame' // frame: 2026-11-26 P3 추가(프레임 시계로 그리는 custom)
 export type MediaSource = 'pattern' | 'tos'
 export type Ladder = '2' | '4'
 export type Segments = 'fmp4' | 'ts'

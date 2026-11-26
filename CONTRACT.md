@@ -83,3 +83,4 @@ hc send t1h "[<lane>] question: <질문 하나>"   # 보낸 뒤 그 질문에 �
 - 2026-11-26: e2e(Playwright)는 `LAB_MEDIA_DIR`가 없으면 `.seed-media`(12초)를 쓴다. `media/`가 생겨도 시험 기대값은 씨앗 미디어 기준이다.
 - 2026-11-26: origin 요청 로그 한 줄에 선택 필드 `aborted`(boolean)를 더한다. 응답 도중 클라이언트가 끊으면 `aborted: true`, `status`는 실제로 보낸 값 그대로, `bytes`는 그때까지 보낸 양이다.
 - 2026-11-26(P3): `/lab.html`에 자동 진행 쿼리 `actions`(첫 playing 뒤 `초:화질[:i]` 목록), `dur`(초), `next`(같은 출처 주소)를 더했다. `/auto.html`은 실험 묶음·엔진·반복·길이를 받아 조건을 차례로 돈다(E7 제외). L2 레인이 끝나 `web/pages/`의 이 부분과 `web/auto.html`은 감독자가 맡는다.
+- 2026-11-26(P3): `SubsKind`에 `frame`을 더했다. 숨김 트랙의 큐를 `requestVideoFrameCallback`(없으면 `requestAnimationFrame`) 프레임 시계로 그리는 custom 변형이다. iOS WKWebView의 `cuechange`가 약 250ms 단위로 와서 custom 자막이 늦게 뜨는지 비교하려는 것이다. 구현은 L5 `subclock` 레인(`web/subs/frame.ts`)이 맡는다.

@@ -13,6 +13,8 @@ export function createRenderer(kind: SubsKind): SubtitleRenderer | null {
       return createCustomRenderer()
     case 'hls':
       return createHlsRenderer()
+    case 'frame':
+      return null // 감독자 자리표시(P3): L5 subclock 레인이 frame 렌더러로 바꾼다
     case 'none':
       return null
   }

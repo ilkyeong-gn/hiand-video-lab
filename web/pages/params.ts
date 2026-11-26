@@ -17,7 +17,7 @@ import { isHeight } from '../player/common.ts'
 export type QualityParam = NonNullable<LabParams['quality']>
 
 export const ENGINES: readonly EngineKind[] = ['native', 'hlsjs', 'hlsjs-mms', 'swap']
-export const SUBS_KINDS: readonly SubsKind[] = ['none', 'native', 'custom', 'hls']
+export const SUBS_KINDS: readonly SubsKind[] = ['none', 'native', 'custom', 'hls', 'frame']
 export const LANGUAGES: readonly ServiceLanguage[] = ['KO', 'EN', 'JA', 'ZH_HANS', 'ZH_HANT', 'ES']
 const SOURCES: readonly MediaSource[] = ['pattern', 'tos']
 const LADDERS: readonly Ladder[] = ['2', '4']
