@@ -34,7 +34,7 @@ DESIGN=docs/demo-design.md
 read -r -d '' PROMPT <<EOF || true
 너는 HIAND-1518 video-lab 데모의 레인 "$LANE"을 독립적으로 리뷰한다. 읽기만 하고, 파일을 고치거나 셸 명령을 쓰지 않는다.
 1. 먼저 $CONTRACT 와 $DESIGN(4·5·6절)을 읽는다.
-2. 리뷰 범위는 $DIFF 의 변경이다(맨 위는 --stat). 필요하면 바뀐 파일 전체를 이 작업 폴더에서 읽는다.
+2. 리뷰 범위는 $DIFF 의 변경이다(맨 위는 --stat). 목록·검색 도구가 없으니, 더 볼 파일은 --stat과 diff에 나온 경로로 read_file 한다(작업 폴더: $WT).
 3. 이 순서로 찾는다:
    (1) 실험 결과를 틀리게 만드는 실수 — 측정 시각, 화질 판정, 자막 어긋남 계산, 대역폭 제한, 요청 로그, 비콘
    (2) 계약 위반 — 경로, 타입, 소유 폴더, 포트, 메시지 형식
@@ -45,6 +45,9 @@ read -r -d '' PROMPT <<EOF || true
 EOF
 
 cd "$WT"
-agy --mode plan --sandbox --add-dir "$RD" --print-timeout 0s -p "$PROMPT" | tee "$OUT"
+# 비대화형 agy는 작업 폴더 밖 read_file을 자동 거부한다. 읽기만 허용한다(셸·쓰기는 계속 막힘).
+agy --mode plan --sandbox --add-dir "$RD" --print-timeout 0s \
+  --settings '{"permissions":{"allow":["read_file(*)"]}}' \
+  -p "$PROMPT" | tee "$OUT"
 
 if tail -n 3 "$OUT" | grep -q 'REVIEW DONE'; then osc done; else osc error; exit 2; fi
