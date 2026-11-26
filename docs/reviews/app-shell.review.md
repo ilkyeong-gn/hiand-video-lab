@@ -1,0 +1,6 @@
+중간 | lib/main_video_lab.dart:67-72 | `orientation: "landscape"`로 가로 고정·`immersiveSticky`에 들어간 뒤 웹뷰 프로세스 종료·재생성(`onCreated`), 복구 실패(`onError`→`_Retry`), 또는 JS 정리 없이 뒤로가기(iOS 스와이프·Android 백 버튼)로 `/`에 복귀할 때 방향과 시스템 바를 `auto`·`edgeToEdge`로 초기화하지 않는다 | E6 가로 시험 이후 크래시·재시도·뒤로가기가 발생하면 이어지는 E1~E5 실행이 가로 고정·몰입 모드 상태로 남아 플레이어 뷰포트(`capLevelToPlayerSize` 화질 상한, 자막 배치)와 녹화 조건이 틀어진다
+중간 | lib/main_video_lab.dart:51-72 | `demo-design.md` 5절 E7(P0)의 "웹뷰 다시 만들기" 조건을 앱 셸에서 실행할 경로(재생성 버튼이나 `VideoLab` 채널 메시지 등)가 없다(`_attempt++`는 `onError` 이후 `_Retry`에서만 호출되고, `chrome://crash`는 `AppWebView.allows`가 차단하며 `--profile` 빌드에서는 Hot Restart도 불가하다) | P0 실험 E7의 세 조건 중 웹뷰 재생성 후 `localStorage` 유지 여부를 실기기에서 검증할 수 없다
+낮음 | lib/main_video_lab.dart:104-105 | `demo-design.md` 4.4절의 `{type:"nativePlayer", url}` 메시지를 `https://` URL까지 포함해 일괄 로그만 남기고 무시한다(`video-lab/RUN.md:59`는 core 수정이 필요하다고 적었으나 `video_player`가 이미 `pubspec.yaml`에 있어 core 수정 없이도 구현 가능하다) | E10(P2 네이티브 기준선) 요청 시 네이티브 플레이어가 열리지 않아 웹뷰와의 비교 측정을 할 수 없다
+낮음 | lib/main_video_lab.dart:48 | `Uri.parse(_labUrl)`에 `tryParse`·예외 처리와 `http`/`https`·비어 있지 않은 `host` 검증이 없어, 스킴이 빠진 `LAB_URL`(예: `192.168.0.10:8080`)이면 `build()`에서 `FormatException`으로 앱이 즉시 깨지고 빈 문자열(`LAB_URL=`)·빈 호스트(`http://:8080/`)면 원인 표시 없이 `_Retry`만 무한 반복된다 | 실기기 iPhone 등에서 `--dart-define=LAB_URL=...`을 잘못 넘길 때 진단 메시지 없이 크래시하거나 무한 재시도에 빠져 실험 진입이 막힌다
+
+REVIEW DONE
