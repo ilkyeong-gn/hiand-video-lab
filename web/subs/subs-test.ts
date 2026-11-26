@@ -1,5 +1,5 @@
-// L3 subs-hud. L2(/lab) 없이 자막 세 방식과 HUD·비콘을 혼자 확인하는 시험 페이지.
-// 쿼리: subs=native|custom|hls|none (custom)  lang=KO|EN|…|off (KO)
+// L3 subs-hud. L2(/lab) 없이 자막 방식들과 HUD·비콘을 혼자 확인하는 시험 페이지.
+// 쿼리: subs=native|custom|hls|frame|none (custom)  lang=KO|EN|…|off (KO)
 //       engine=native|hlsjs (기본: 브라우저가 HLS를 바로 재생하면 native, 아니면 hlsjs)
 //       master=<재생목록 경로> (/media/pattern/ladder-4/fmp4/master.m3u8, subs=hls면 master-subs.m3u8)
 //       content=demo  run=subs-test  autoplay=1
@@ -36,7 +36,7 @@ declare global {
   }
 }
 
-const SUBS_KINDS: readonly SubsKind[] = ['none', 'native', 'custom', 'hls']
+const SUBS_KINDS: readonly SubsKind[] = ['none', 'native', 'custom', 'hls', 'frame']
 const DEFAULT_MASTER = '/media/pattern/ladder-4/fmp4/master.m3u8'
 
 const query = new URLSearchParams(location.search)

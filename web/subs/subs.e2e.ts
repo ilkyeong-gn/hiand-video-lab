@@ -54,10 +54,12 @@ function collectBeacons(page: Page): string[] {
   return bodies
 }
 
-/** Chromium이 HLS를 바로 재생하지 못하면 engine=native 시험은 건너뛴다(그때 subs-test 기본 재생은 hls.js) */
+/**
+ * Chromium이 HLS를 바로 재생하지 못하면 engine=native 시험은 건너뛴다(그때 subs-test 기본 재생은 hls.js).
+ * 첫 빈 페이지에서 본다. 시험 페이지를 탐침으로 열면 그 페이지의 늦은 비콘이 뒤에 붙인 collectBeacons에 섞인다
+ */
 async function skipIfNoNativeHls(page: Page, engine: 'native' | 'hlsjs') {
   if (engine !== 'native') return
-  await page.goto('/subs-test.html?subs=none&autoplay=0')
   const ok = await page.evaluate(() => document.createElement('video').canPlayType('application/vnd.apple.mpegurl') !== '')
   test.skip(!ok, '이 Chromium은 HLS를 기본 재생하지 못한다')
 }
