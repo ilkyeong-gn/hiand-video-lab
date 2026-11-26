@@ -181,3 +181,10 @@ hc ls --all                            # 남은 터미널 점검 (docs/05 §4 5�
 - 결정 필요(사람: P0 시작 시각과 승인). 승인하면 감독자가 P0부터 진행한다.
 - 결정 필요(사람: iOS 17.1 이상 기기와 iOS 15~17.0 기기를 마련할 수 있는지). 없으면 `hlsjs-mms`나 `swap` 중 하나는 시뮬레이터로 기능만 본다.
 - 결정 필요(사람: L4를 hiand-app worktree에서 만들어도 되는지). 커밋은 로컬 spike 브랜치에만 하고 push하지 않는다.
+
+## P0 실행 중 바뀐 것 (2026-11-26)
+
+- L4는 hiand-app worktree가 아니라 **로컬 복제본** `~/Workspace/demos/hiand-video-lab-app`(브랜치 `spike/HIAND-1518-video-lab`)에서 만든다. push URL을 막았다. 설치된 Flutter 3.47.7로 돌리려고 복제본에서만 `pubspec.yaml`의 Flutter 고정(3.47.8)을 풀었다.
+- 기기는 시뮬레이터다. iOS는 iOS 27.0 시뮬레이터 하나뿐이다. iOS 15~17.0(MMS 없음)은 알려진 사실로 대신하고, `swap`은 iOS 27에서 시험한다. Android는 연결된 실기기가 없어 에뮬레이터(Pixel_10a)를 쓴다.
+- 이 ffmpeg 9.1 빌드에는 `drawtext`가 없다. 렌디션 표시는 색 상자(1080p 빨강, 720p 초록, 480p 파랑, 360p 노랑)로, 시간은 `testsrc` 타임스탬프로 바꿨다.
+- L2·L3가 L1을 기다리지 않도록 dev/preview 서버(`vite.config.ts`)가 `/media`, `/api/contents/:id`, `/beacon`을 흉내 내고, 12초 씨앗 미디어(`pnpm seed`)를 각 worktree에 미리 만들어 뒀다.
