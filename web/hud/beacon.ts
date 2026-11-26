@@ -102,7 +102,7 @@ const VARIANTS: Record<BeaconEvent['type'], Record<string, Check>> = {
     cueId: 'string',
     scheduledStart: 'number',
     offsetMs: 'number',
-    renderer: 'enum:none|native|custom|hls',
+    renderer: 'enum:none|native|custom|hls|frame',
   },
   droppedFrames: { dropped: 'number', total: 'number' },
   saved: { key: 'string', value: 'string' },

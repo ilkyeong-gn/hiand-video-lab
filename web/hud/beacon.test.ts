@@ -84,6 +84,7 @@ describe('beaconShapeErrors: 계약 BeaconEvent 모양', () => {
     { ...base, type: 'levelRequested', choice: 'auto', mode: 'immediate' },
     { ...base, type: 'levelSwitched', height: 1080, auto: true, reportedBy: 'videoHeight' },
     { ...base, type: 'cue', phase: 'hidden', cueId: 'c02', scheduledStart: 2, offsetMs: 1801, renderer: 'native' },
+    { ...base, type: 'cue', phase: 'shown', cueId: 'c04', scheduledStart: 4, offsetMs: 12, renderer: 'frame' },
     { ...base, type: 'droppedFrames', dropped: 3, total: 360 },
     { ...base, type: 'saved', key: 'video-lab.quality', value: '720' },
     { ...base, type: 'error', fatal: false, detail: 'networkError/fragLoadError' },

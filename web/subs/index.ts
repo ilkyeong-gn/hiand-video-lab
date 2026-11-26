@@ -1,6 +1,7 @@
-// L3 subs-hud. 자막 표시 세 방식의 입구. L2(/lab)는 이것만 가져다 쓴다.
+// L3 subs-hud. 자막 표시 방식들의 입구. L2(/lab)는 이것만 가져다 쓴다. frame은 L5 subclock(P3).
 import type { SubsKind, SubtitleRenderer } from '../shared/contract'
 import { createCustomRenderer } from './custom'
+import { createFrameRenderer } from './frame'
 import { createHlsRenderer } from './hls'
 import { createNativeRenderer } from './native'
 
@@ -14,7 +15,7 @@ export function createRenderer(kind: SubsKind): SubtitleRenderer | null {
     case 'hls':
       return createHlsRenderer()
     case 'frame':
-      return null // 감독자 자리표시(P3): L5 subclock 레인이 frame 렌더러로 바꾼다
+      return createFrameRenderer()
     case 'none':
       return null
   }
@@ -29,6 +30,7 @@ export function masterFor(kind: SubsKind, master: string): string {
 }
 
 export { createCustomRenderer, renderCues, stripCueTags, CUSTOM_BOX_CLASS, CUSTOM_CUE_CLASS } from './custom'
+export { createFrameRenderer, pickCues } from './frame'
 export { createHlsRenderer, findSubtitleTrackIndex, subtitlePreferenceFor } from './hls'
 export { createNativeRenderer } from './native'
 export {
