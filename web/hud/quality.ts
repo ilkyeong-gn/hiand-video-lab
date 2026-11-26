@@ -11,8 +11,8 @@ export function readPlaybackQuality(video: HTMLVideoElement): { dropped: number;
   }
   const legacy = video as HTMLVideoElement & { webkitDroppedFrameCount?: number; webkitDecodedFrameCount?: number }
   if (typeof legacy.webkitDecodedFrameCount === 'number') {
-    const dropped = legacy.webkitDroppedFrameCount ?? 0
-    return { dropped, total: legacy.webkitDecodedFrameCount + dropped }
+    // 디코드한 프레임 수에 떨어진 프레임이 이미 들어 있다
+    return { dropped: legacy.webkitDroppedFrameCount ?? 0, total: legacy.webkitDecodedFrameCount }
   }
   return null
 }

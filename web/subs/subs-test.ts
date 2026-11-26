@@ -64,19 +64,27 @@ function createMiniEngine(kind: 'native' | 'hlsjs', session: string): PlaybackEn
   let stallStart: number | null = null
   let played = false // 첫 재생 전 waiting은 끊김이 아니라 시작 지연(firstFrame)이다
   const onWaiting = () => {
-    if (!played || stallStart != null) return
+    // 탐색 중 waiting은 끊김이 아니다
+    if (!played || stallStart != null || video?.seeking) return
     stallStart = performance.now()
     emit({ type: 'stall', phase: 'start', at: stallStart })
   }
-  const onPlaying = () => {
-    played = true
+  /** 끊김을 닫는다. 재생이 이어지거나, 끊김 중에 탐색·일시정지·끝·오류·소스 교체가 오면 그 시각까지만 센다 */
+  const endStall = () => {
     if (stallStart == null) return
     const at = performance.now()
     emit({ type: 'stall', phase: 'end', at, durationMs: at - stallStart })
     stallStart = null
   }
-  const onError = () =>
+  const onPlaying = () => {
+    played = true
+    endStall()
+  }
+  const onError = () => {
+    endStall()
     emit({ type: 'error', fatal: true, detail: `video error ${video?.error?.code ?? '?'} ${video?.error?.message ?? ''}`, at: performance.now() })
+  }
+  const closers = ['seeking', 'pause', 'ended', 'emptied'] as const
 
   return {
     kind,
@@ -85,6 +93,7 @@ function createMiniEngine(kind: 'native' | 'hlsjs', session: string): PlaybackEn
       el.addEventListener('waiting', onWaiting)
       el.addEventListener('playing', onPlaying)
       el.addEventListener('error', onError)
+      for (const name of closers) el.addEventListener(name, endStall)
       if (kind === 'native') {
         el.src = source.master
         return
@@ -114,6 +123,7 @@ function createMiniEngine(kind: 'native' | 'hlsjs', session: string): PlaybackEn
       video?.removeEventListener('waiting', onWaiting)
       video?.removeEventListener('playing', onPlaying)
       video?.removeEventListener('error', onError)
+      for (const name of closers) video?.removeEventListener(name, endStall)
       listeners.clear()
     },
   }
@@ -303,28 +313,34 @@ async function main() {
   watchVideo(hud, video, { engine })
   watchDroppedFrames(video, (body) => report(body))
 
-  const requested = performance.now()
-  video.addEventListener(
-    'playing',
-    () => report({ type: 'firstFrame', ms: Math.round(performance.now() - requested), mediaTime: video.currentTime }),
-    { once: true },
-  )
+  // firstFrame: 실제 재생 요청(play() 호출, 자동 재생이 막혔으면 사용자가 누른 때)부터 첫 playing까지
+  let playRequestedAt: number | null = null
+  let firstFrameSent = false
+  video.addEventListener('play', () => {
+    if (!firstFrameSent && playRequestedAt == null) playRequestedAt = performance.now()
+  })
+  video.addEventListener('playing', () => {
+    if (firstFrameSent || playRequestedAt == null) return
+    firstFrameSent = true
+    report({ type: 'firstFrame', ms: Math.round(performance.now() - playRequestedAt), mediaTime: video.currentTime })
+  })
 
   window.__subsTest = { video, overlay, renderer, engine, cueEvents, beacons, ready: false }
 
-  // native·custom은 재생 전에 <track>을 붙인다. hls는 hls.js 인스턴스가 load 뒤에 생기므로 그 뒤에 붙인다
-  const attachRenderer = async () => {
-    if (!renderer) return
+  // 렌더러는 재생 전에 붙인다. hls 방식도 hls.js 인스턴스가 load() 안에서 생기는 것을 스스로 따라간다
+  if (renderer) {
     await renderer.attach(video, overlay, sources, engine)
     renderer.select(initialLang)
   }
-  if (subsKind !== 'hls') await attachRenderer()
   await engine.load(video, { master })
-  if (subsKind === 'hls') await attachRenderer()
   window.__subsTest.ready = true
 
   if (autoplay) {
-    video.play().catch((err: unknown) => report({ type: 'note', text: `autoplay blocked: ${String(err)}` }))
+    playRequestedAt = performance.now()
+    video.play().catch((err: unknown) => {
+      if (!firstFrameSent) playRequestedAt = null // 사용자가 누를 때부터 다시 잰다
+      report({ type: 'note', text: `autoplay blocked: ${String(err)}` })
+    })
   }
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CueEvent } from '../shared/contract'
-import { CueDiff, cueBeaconBody, cueIdOf, cueOffsetMs, scheduledMark, toServiceLanguage } from './cue'
+import { CueTracker, cueBeaconBody, cueIdOf, cueOffsetMs, scheduledMark, scheduledStartOf, toServiceLanguage } from './cue'
 import { masterFor } from './index'
 
 describe('scheduledMark: 문장 앞 예정 시각 [SS.s]', () => {
@@ -8,6 +8,12 @@ describe('scheduledMark: 문장 앞 예정 시각 [SS.s]', () => {
     expect(scheduledMark('[04.0] 자막 4')).toBe(4)
     expect(scheduledMark('  [10.5] cue')).toBe(10.5)
     expect(scheduledMark('[01:23.0] 자막 41')).toBe(83)
+    expect(scheduledMark('[1:02:03.5] 긴 영상')).toBe(3723.5)
+  })
+  it('scheduledStartOf: 문장 앞 표시가 있으면 그 값(엔진이 큐 시간을 옮겨도), 없으면 cue.startTime', () => {
+    expect(scheduledStartOf({ startTime: 3.4, text: '[02.0] 밀린 큐' })).toBe(2)
+    expect(scheduledStartOf({ startTime: 3.4, text: '표시 없음' })).toBe(3.4)
+    expect(scheduledStartOf({ startTime: 3.4 })).toBe(3.4)
   })
   it('표시가 없으면 null', () => {
     expect(scheduledMark('자막 4')).toBeNull()
@@ -68,41 +74,107 @@ describe('toServiceLanguage', () => {
     expect(toServiceLanguage('ZH_HANT')).toBe('ZH_HANT')
     expect(toServiceLanguage('zh-TW')).toBe('ZH_HANT')
     expect(toServiceLanguage('es-419')).toBe('ES')
+    expect(toServiceLanguage('English')).toBe('EN') // NAME·label
+    expect(toServiceLanguage('한국어')).toBe('KO')
     expect(toServiceLanguage('fr')).toBeNull()
     expect(toServiceLanguage(undefined)).toBeNull()
   })
 })
 
-describe('CueDiff: 보이는 큐 바뀜', () => {
+describe('CueTracker: 연속 재생 중 새로 시작한 큐만 잰다', () => {
   const c00 = { id: 'c00', startTime: 0, endTime: 1.8, text: '[00.0] 0' }
   const c02 = { id: 'c02', startTime: 2, endTime: 3.8, text: '[02.0] 2' }
   const c03 = { id: 'c03', startTime: 3, endTime: 4, text: '[03.0] 3' }
+  const c04 = { id: 'c04', startTime: 4, endTime: 5.8, text: '[04.0] 4' }
+  const c06 = { id: 'c06', startTime: 6, endTime: 7.8, text: '[06.0] 6' }
+  const c08 = { id: 'c08', startTime: 8, endTime: 9.8, text: '[08.0] 8' }
+  const log = () => {
+    const out: string[] = []
+    return { out, emit: (e: CueEvent) => out.push(`${e.type}:${e.cueId}@${e.mediaTime}`) }
+  }
 
-  it('새로 보이면 cueShown, 사라지면 cueHidden. 그대로면 아무것도 내지 않는다', () => {
-    const diff = new CueDiff()
+  it('시작 시각이 기준 시각 뒤인 큐는 cueShown·cueHidden, 같은 큐가 계속 보이면 아무것도 내지 않는다', () => {
+    const t = new CueTracker(0)
     const out: CueEvent[] = []
-    diff.update([c00], 0.01, 10, (e) => out.push(e))
-    diff.update([c00], 0.5, 20, (e) => out.push(e))
-    diff.update([], 1.81, 30, (e) => out.push(e))
-    diff.update([c02], 2.02, 40, (e) => out.push(e))
+    t.update([c02], 2.02, 40, (e) => out.push(e))
+    t.update([c02], 2.5, 41, (e) => out.push(e))
+    t.update([], 3.81, 50, (e) => out.push(e))
     expect(out).toEqual([
-      { type: 'cueShown', cueId: 'c00', scheduledStart: 0, mediaTime: 0.01, at: 10 },
-      { type: 'cueHidden', cueId: 'c00', scheduledStart: 0, mediaTime: 1.81, at: 30 },
       { type: 'cueShown', cueId: 'c02', scheduledStart: 2, mediaTime: 2.02, at: 40 },
+      { type: 'cueHidden', cueId: 'c02', scheduledStart: 2, mediaTime: 3.81, at: 50 },
     ])
   })
 
+  it('붙일 때 이미 시작 시각인 c00은 재지 않는다(오탐 없음)', () => {
+    const t = new CueTracker(0)
+    const { out, emit } = log()
+    t.update([c00], 0, 0, emit)
+    t.update([], 1.8, 0, emit)
+    expect(out).toEqual([])
+  })
+
   it('겹치는 큐(두 줄)는 시작 순서로 내고, 숨김을 먼저 낸다', () => {
-    const diff = new CueDiff()
-    const out: string[] = []
-    const emit = (e: CueEvent) => out.push(`${e.type}:${e.cueId}`)
-    diff.update([c00], 0, 0, emit)
-    diff.update([c03, c02], 3, 0, emit)
-    expect(out).toEqual(['cueShown:c00', 'cueHidden:c00', 'cueShown:c02', 'cueShown:c03'])
-    expect(diff.size).toBe(2)
-    diff.clear(3.5, 0, emit)
-    expect(out.slice(-2)).toEqual(['cueHidden:c02', 'cueHidden:c03'])
-    expect(diff.size).toBe(0)
+    const t = new CueTracker(1)
+    const { out, emit } = log()
+    t.update([c02], 2, 0, emit)
+    t.update([c03, c02], 3, 0, emit)
+    t.update([c04], 4, 0, emit)
+    expect(out).toEqual(['cueShown:c02@2', 'cueShown:c03@3', 'cueHidden:c02@4', 'cueHidden:c03@4', 'cueShown:c04@4'])
+  })
+
+  it('탐색: seeking부터 seeked까지 아무것도 내지 않고, 큐 중간으로 들어간 큐는 재지 않으며, 그 뒤 새 큐는 잰다', () => {
+    const t = new CueTracker(0)
+    const { out, emit } = log()
+    t.update([c04], 4.01, 0, emit) // 연속 재생: 잰다
+    t.suspend() // seeking (4.5 → 7.0)
+    t.update([c06], 7, 0, emit) // 탐색 중 cuechange
+    t.resync([c06], 7) // seeked
+    t.update([], 7.8, 0, emit) // 알리지 않은 큐의 끝은 내지 않는다
+    t.update([c08], 8.01, 0, emit)
+    expect(out).toEqual(['cueShown:c04@4.01', 'cueShown:c08@8.01'])
+  })
+
+  it('cuechange가 seeked 뒤에 와도 큐 중간으로 들어간 큐는 재지 않는다', () => {
+    const t = new CueTracker(0)
+    const { out, emit } = log()
+    t.suspend()
+    t.resync([], 7) // seeked가 먼저
+    t.update([c06], 7, 0, emit) // 그 뒤 cuechange: 시작 6.0 ≤ 기준 7.0
+    expect(out).toEqual([])
+    expect(t.size).toBe(1)
+  })
+
+  it('소스 교체(swap): emptied에서 currentTime=0이 되어도 c00·cueHidden을 내지 않는다', () => {
+    const t = new CueTracker(0)
+    const { out, emit } = log()
+    t.update([c04], 4.0, 0, emit)
+    t.suspend() // emptied
+    t.update([c00], 0, 0, emit) // 위치가 0으로 돌아간 순간
+    t.update([], 0, 0, emit)
+    t.resync([c04], 5.2) // loadedmetadata에서 위치를 되살린 뒤 seeked
+    t.update([], 5.8, 0, emit)
+    t.update([c06], 6.01, 0, emit)
+    expect(out).toEqual(['cueShown:c04@4', 'cueShown:c06@6.01'])
+  })
+
+  it('언어 전환: 새 트랙을 늦게 불러와 이미 시작한 큐가 보여도 재지 않는다', () => {
+    const t = new CueTracker(0)
+    const { out, emit } = log()
+    t.update([c04], 4.0, 0, emit)
+    t.resync([], 4.5) // select(EN): 새 트랙은 아직 비었다
+    t.update([{ ...c04, text: '[04.0] cue 4' }], 4.8, 0, emit) // VTT를 받은 뒤
+    t.update([], 5.8, 0, emit)
+    t.update([c06], 6.0, 0, emit)
+    expect(out).toEqual(['cueShown:c04@4', 'cueShown:c06@6'])
+  })
+
+  it('큐 시간이 통째로 밀리면(X-TIMESTAMP-MAP 오류) 예정 시각 [SS.s] 기준으로 어긋남이 드러난다', () => {
+    const t = new CueTracker(0)
+    const shifted = { id: 'c02', startTime: 3.4, endTime: 5.2, text: '[02.0] 2' }
+    const out: CueEvent[] = []
+    t.update([shifted], 3.41, 0, (e) => out.push(e))
+    expect(out[0]).toMatchObject({ cueId: 'c02', scheduledStart: 2, mediaTime: 3.41 })
+    expect(cueBeaconBody(out[0]!, 'hls').offsetMs).toBe(1410)
   })
 })
 

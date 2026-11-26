@@ -5,6 +5,8 @@ import { beaconShapeErrors } from '../hud/beacon'
 import type { BeaconEvent, CueEvent } from '../shared/contract'
 
 const TOLERANCE_S = 0.2
+/** 여기까지 재생하고 멈춘다(e2e는 12초 씨앗 미디어로 돈다. CONTRACT.md 7절) */
+const EVAL_END = 11.3
 
 interface Seen {
   cueId: string
@@ -27,13 +29,14 @@ async function watchOverlay(page: Page) {
       const video = document.querySelector('video')
       if (video) {
         for (const span of document.querySelectorAll<HTMLElement>('.lab-subs-box .lab-subs-cue')) {
-          const m = /^\s*\[(\d+(?:\.\d+)?)\]/.exec(span.textContent ?? '')
+          const m = /^\s*\[((?:\d+:){0,2}\d+(?:\.\d+)?)\]/.exec(span.textContent ?? '')
           const rect = span.getBoundingClientRect()
           if (!m || rect.width === 0 || rect.height === 0) continue
           const key = `${span.dataset.cueId}@${m[1]}`
           if (seen.has(key)) continue
           seen.add(key)
-          window.__visible!.push({ cueId: span.dataset.cueId ?? '', mark: Number(m[1]), mediaTime: video.currentTime })
+          const mark = m[1]!.split(':').reduce((acc, part) => acc * 60 + Number(part), 0)
+          window.__visible!.push({ cueId: span.dataset.cueId ?? '', mark, mediaTime: video.currentTime })
         }
       }
       requestAnimationFrame(tick)
@@ -59,12 +62,22 @@ async function skipIfNoNativeHls(page: Page, engine: 'native' | 'hlsjs') {
   test.skip(!ok, '이 Chromium은 HLS를 기본 재생하지 못한다')
 }
 
-function expectShownOnTime(cueEvents: CueEvent[]) {
-  const shown = cueEvents.filter((e) => e.type === 'cueShown' && e.scheduledStart >= 2)
+/** 붙인 순간(위치 0) 이미 시작한 큐는 재지 않으므로, 0 뒤에 시작해 EVAL_END 전에 나오는 큐가 cueShown 대상이다 */
+function expectedShown(cues: VttCue[]): VttCue[] {
+  return cues.filter((c) => c.start > 0 && c.start < EVAL_END - 0.05)
+}
+
+function expectShownOnTime(cueEvents: CueEvent[], cues: VttCue[]) {
+  const shown = cueEvents.filter((e) => e.type === 'cueShown')
   console.table(shown.map((e) => ({ cueId: e.cueId, scheduled: e.scheduledStart, mediaTime: e.mediaTime, offsetMs: Math.round((e.mediaTime - e.scheduledStart) * 1000) })))
-  expect(shown.map((e) => e.cueId)).toEqual(['c02', 'c04', 'c06', 'c08', 'c10'])
+  const expected = expectedShown(cues)
+  expect(expected.length).toBeGreaterThanOrEqual(3)
+  expect(shown.map((e) => e.cueId)).toEqual(expected.map((c) => c.id))
+  expect(shown.map((e) => e.scheduledStart)).toEqual(expected.map((c) => c.mark ?? c.start))
   for (const e of shown) expect(Math.abs(e.mediaTime - e.scheduledStart), e.cueId).toBeLessThanOrEqual(TOLERANCE_S)
-  expect(cueEvents.filter((e) => e.type === 'cueHidden').length).toBeGreaterThanOrEqual(5)
+  // 알린 큐 가운데 멈추기 전에 끝난 것은 cueHidden도 나온다
+  const hidden = cueEvents.filter((e) => e.type === 'cueHidden').map((e) => e.cueId)
+  expect(hidden).toEqual(expected.filter((c) => c.end < EVAL_END - 0.05).map((c) => c.id))
 }
 
 // ── subs=hls: 자막 렌디션이 든 master-subs.m3u8을 시험 안에서 만든다(씨앗 미디어에는 없다) ──
@@ -72,8 +85,10 @@ function expectShownOnTime(cueEvents: CueEvent[]) {
 interface VttCue {
   id: string
   start: number
+  end: number
   timing: string
   body: string
+  mark: number | null // 문장 앞 [SS.s]
 }
 
 function parseVtt(text: string): VttCue[] {
@@ -87,8 +102,18 @@ function parseVtt(text: string): VttCue[] {
     .map((lines) => {
       const at = lines.findIndex((l) => l.includes('-->'))
       const timing = lines[at]!
-      return { id: at > 0 ? lines[0]! : '', start: toSec(timing.split('-->')[0]!.trim()), timing, body: lines.slice(at + 1).join('\n') }
+      const [from, to] = timing.split('-->').map((x) => x.trim().split(/\s+/)[0]!)
+      const body = lines.slice(at + 1).join('\n').trimEnd() // 마지막 블록에 남는 파일 끝 줄바꿈
+      const mark = /^\s*\[((?:\d+:){0,2}\d+(?:\.\d+)?)\]/.exec(body)
+      return { id: at > 0 ? lines[0]! : '', start: toSec(from!), end: toSec(to!), timing, body, mark: mark ? toSec(mark[1]!) : null }
     })
+    .sort((a, b) => a.start - b.start)
+}
+
+async function loadVtt(page: Page, lang: string): Promise<VttCue[]> {
+  const cues = parseVtt(await (await page.request.get(`/media/subtitles/${lang}.vtt`)).text())
+  expect(cues.length, `${lang}.vtt 큐`).toBeGreaterThanOrEqual(6)
+  return cues
 }
 
 const SEG = 6
@@ -97,7 +122,7 @@ async function serveHlsSubtitleRenditions(page: Page, dir = '/media/pattern/ladd
   const master = await (await page.request.get(`${dir}/master.m3u8`)).text()
   const langs = { ko: '한국어', en: 'English' } as const
   const cues: Record<string, VttCue[]> = {}
-  for (const lang of Object.keys(langs)) cues[lang] = parseVtt(await (await page.request.get(`/media/subtitles/${lang}.vtt`)).text())
+  for (const lang of Object.keys(langs)) cues[lang] = await loadVtt(page, lang)
   const duration = Math.max(...Object.values(cues).flat().map((c) => c.start)) + SEG
   const segments = Math.ceil(duration / SEG) - 1
 
@@ -130,16 +155,38 @@ async function serveHlsSubtitleRenditions(page: Page, dir = '/media/pattern/ladd
   })
 }
 
-async function playToEnd(page: Page) {
+/** 자막 렌디션 요청 경로 */
+function collectSubtitleRequests(page: Page): string[] {
+  const paths: string[] = []
+  page.on('request', (req) => {
+    const path = new URL(req.url()).pathname
+    if (path.includes('/subs/')) paths.push(path)
+  })
+  return paths
+}
+
+async function waitReady(page: Page) {
   await page.waitForFunction(() => window.__subsTest?.ready === true, null, { timeout: 20_000 })
+}
+
+/** 재생 위치가 t에 닿을 때까지 기다린다. pause면 그 프레임에서 멈춘다 */
+async function waitForTime(page: Page, t: number, pause = false) {
   await page.waitForFunction(
-    () => {
+    ([until, stop]) => {
       const v = window.__subsTest?.video
-      return !!v && (v.ended || v.currentTime >= 11.3)
+      if (!v || !(v.ended || v.currentTime >= until)) return false
+      if (stop) v.pause()
+      return true
     },
-    null,
-    { timeout: 45_000, polling: 200 },
+    [t, pause] as const,
+    { timeout: 45_000, polling: 'raf' },
   )
+}
+
+/** EVAL_END까지 재생하고 멈춘다. 그 뒤로는 큐 이벤트가 더 생기지 않는다 */
+async function playToEnd(page: Page) {
+  await waitReady(page)
+  await waitForTime(page, EVAL_END, true)
 }
 
 for (const engine of ['native', 'hlsjs'] as const) {
@@ -156,24 +203,24 @@ test(`custom (engine=${engine}): 자막이 예정 시각 ±200ms 안에 보이�
   console.log(`custom engine=${engine}`)
   console.table(visible.map((v) => ({ ...v, offsetMs: Math.round((v.mediaTime - v.mark) * 1000) })))
 
-  // 첫 큐(c00)는 재생 시작 전에 보일 수 있어 뺀다. 12초 영상이라 c02…c10 다섯 개가 나온다
-  const timed = visible.filter((v) => v.mark >= 2)
-  expect(timed.map((v) => v.cueId)).toEqual(['c02', 'c04', 'c06', 'c08', 'c10'])
+  const cues = await loadVtt(page, 'ko')
+  // 화면에 그려진 시각(렌더러의 말과 따로 잰 값). 붙일 때 이미 시작한 첫 큐는 재생 전에 그려질 수 있어 뺀다
+  const expected = expectedShown(cues)
+  const timed = visible.filter((v) => v.mark > 0)
+  expect(timed.map((v) => v.cueId)).toEqual(expected.map((c) => c.id))
   for (const v of timed) {
     expect(Math.abs(v.mediaTime - v.mark), `${v.cueId} 보인 시각 ${v.mediaTime}`).toBeLessThanOrEqual(TOLERANCE_S)
   }
-  // 문장 앞 예정 시각과 VTT 큐 ID가 맞는지(큐 ID 읽기)
-  for (const v of visible) expect(v.cueId).toBe(`c${String(Math.floor(v.mark)).padStart(2, '0')}`)
+  // 큐 ID 읽기: 그려진 큐의 ID가 VTT에 적힌 ID와 같다
+  const idByMark = new Map(cues.map((c) => [c.mark, c.id]))
+  for (const v of visible) expect(v.cueId).toBe(idByMark.get(v.mark))
 
   // 렌더러가 낸 CueEvent도 같은 범위 안
-  const shown = cueEvents.filter((e) => e.type === 'cueShown' && e.scheduledStart >= 2)
-  expect(shown.map((e) => e.cueId)).toEqual(['c02', 'c04', 'c06', 'c08', 'c10'])
-  for (const e of shown) expect(Math.abs(e.mediaTime - e.scheduledStart)).toBeLessThanOrEqual(TOLERANCE_S)
-  const hidden = cueEvents.filter((e) => e.type === 'cueHidden')
-  expect(hidden.length).toBeGreaterThanOrEqual(5)
+  expectShownOnTime(cueEvents, cues)
 
   // 비콘: 보낸 본문이 모두 JSON 한 줄이고 BeaconEvent 모양
-  await expect.poll(() => beaconBodies.filter((b) => b.includes('"type":"cue"')).length, { timeout: 5_000 }).toBeGreaterThanOrEqual(10)
+  const cueEventCount = cueEvents.length
+  await expect.poll(() => beaconBodies.filter((b) => b.includes('"type":"cue"')).length, { timeout: 5_000 }).toBe(cueEventCount)
   const events: BeaconEvent[] = []
   for (const body of beaconBodies) {
     expect(body).not.toContain('\n')
@@ -189,7 +236,7 @@ test(`custom (engine=${engine}): 자막이 예정 시각 ±200ms 안에 보이�
   const cueBeacons = events.filter((e): e is Extract<BeaconEvent, { type: 'cue' }> => e.type === 'cue')
   for (const e of cueBeacons) {
     expect(e.renderer).toBe('custom')
-    if (e.phase === 'shown' && e.scheduledStart >= 2) expect(Math.abs(e.offsetMs)).toBeLessThanOrEqual(200)
+    if (e.phase === 'shown') expect(Math.abs(e.offsetMs)).toBeLessThanOrEqual(200)
   }
 
   // HUD: 기본은 한 줄로 접혀 있고 자막 어긋남 행이 채워진다
@@ -210,11 +257,12 @@ test('native: 고른 언어 <track>만 showing이고, 큐 표시 시각이 ±200
   )
   expect(tracks.filter((t) => t.mode === 'showing')).toEqual([{ lang: 'en', mode: 'showing' }])
   expect(tracks.filter((t) => t.mode !== 'disabled')).toHaveLength(1)
-  expectShownOnTime((await page.evaluate(() => window.__subsTest?.cueEvents ?? [])) as CueEvent[])
+  expectShownOnTime((await page.evaluate(() => window.__subsTest?.cueEvents ?? [])) as CueEvent[], await loadVtt(page, 'en'))
 })
 
 test('hls (engine=hlsjs, 합성 master-subs): subtitleTracks에서 고른 언어를 보이고 큐 표시 시각이 ±200ms 안이다', async ({ page }) => {
   await serveHlsSubtitleRenditions(page)
+  const subsRequests = collectSubtitleRequests(page)
   await page.goto('/subs-test.html?subs=hls&lang=EN&engine=hlsjs&run=e2e-hls')
   await playToEnd(page)
   const state = await page.evaluate(() => {
@@ -230,9 +278,87 @@ test('hls (engine=hlsjs, 합성 master-subs): subtitleTracks에서 고른 언어
   expect(state.selected).toBe('en') // 재생목록 DEFAULT는 ko지만 lang=EN을 골랐다
   expect(state.showing).toHaveLength(1)
   expect(state.showing[0]!.lang).toBe('en')
-  expect(state.showing[0]!.cues).toContain('c04:[04.0] cue 4')
+  const en = await loadVtt(page, 'en')
+  for (const c of en.filter((c) => c.start < EVAL_END)) expect(state.showing[0]!.cues).toContain(`${c.id}:${c.body}`)
+  // 재생목록 DEFAULT(ko) 자막은 한 번도 불러오지 않는다
+  expect(subsRequests.filter((p) => p.includes('/subs/ko/'))).toEqual([])
+  expect(subsRequests.some((p) => p.includes('/subs/en/'))).toBe(true)
   const cueEvents = (await page.evaluate(() => window.__subsTest?.cueEvents ?? [])) as CueEvent[]
-  expectShownOnTime(cueEvents)
+  expectShownOnTime(cueEvents, en)
   const beacons = (await page.evaluate(() => window.__subsTest?.beacons ?? [])) as BeaconEvent[]
   expect(beacons.filter((b) => b.type === 'cue').every((b) => b.type === 'cue' && b.renderer === 'hls')).toBe(true)
+})
+
+test('hls (engine=hlsjs, lang=off): 자막 렌디션을 하나도 불러오지 않고 보이는 트랙이 없다', async ({ page }) => {
+  await serveHlsSubtitleRenditions(page)
+  const subsRequests = collectSubtitleRequests(page)
+  await page.goto('/subs-test.html?subs=hls&lang=off&engine=hlsjs&run=e2e-hls-off')
+  await waitReady(page)
+  await waitForTime(page, 4.5, true)
+  const state = await page.evaluate(() => {
+    const hls = window.__subsTest?.engine.hlsInstance?.() as { subtitleTracks: unknown[]; subtitleTrack: number }
+    return {
+      tracks: hls.subtitleTracks.length,
+      selected: hls.subtitleTrack,
+      showing: [...(window.__subsTest?.video.textTracks ?? [])].filter((t) => t.mode === 'showing').length,
+      cueEvents: window.__subsTest?.cueEvents.length,
+    }
+  })
+  expect(state).toEqual({ tracks: 2, selected: -1, showing: 0, cueEvents: 0 })
+  expect(subsRequests.filter((p) => !p.endsWith('/master-subs.m3u8'))).toEqual([])
+})
+
+test('custom (engine=native): 탐색·언어 전환·소스 교체(swap)는 이벤트 없이 맞추고, 그 뒤 새로 시작한 큐만 잰다', async ({ page }) => {
+  await skipIfNoNativeHls(page, 'native')
+  await watchOverlay(page)
+  const ko = await loadVtt(page, 'ko')
+  const en = await loadVtt(page, 'en')
+  const [, a, b, c, d, e] = ko as [VttCue, VttCue, VttCue, VttCue, VttCue, VttCue]
+  await page.goto('/subs-test.html?subs=custom&lang=KO&engine=native&run=e2e-discontinuity')
+  await waitReady(page)
+
+  // 1) 연속 재생으로 a·b를 잰다. b가 보이는 도중에 c의 한가운데로 탐색한다
+  await waitForTime(page, b.start + 0.4)
+  await page.evaluate((t) => {
+    window.__subsTest!.video.currentTime = t
+  }, (c.start + c.end) / 2)
+  // 2) d는 연속 재생 중 새로 시작하므로 잰다. d가 보이는 도중에 언어를 EN으로 바꾼다
+  await waitForTime(page, d.start + 0.3)
+  await page.selectOption('select[name=lang]', 'EN')
+  // 3) 화질 교체(swap)처럼 src를 다시 넣고 loadedmetadata에서 위치를 되살린다. emptied 때 위치가 0이 된다
+  await waitForTime(page, d.start + 0.7)
+  await page.evaluate(() => {
+    const v = window.__subsTest!.video
+    const t = v.currentTime
+    v.addEventListener(
+      'loadedmetadata',
+      () => {
+        v.currentTime = t
+        void v.play()
+      },
+      { once: true },
+    )
+    v.src = v.currentSrc
+  })
+  // 4) e는 되살린 뒤 새로 시작하므로 잰다
+  await waitForTime(page, e.start + 0.4, true)
+
+  const cueEvents = (await page.evaluate(() => window.__subsTest?.cueEvents ?? [])) as CueEvent[]
+  console.table(cueEvents.map((x) => ({ type: x.type, cueId: x.cueId, scheduled: x.scheduledStart, mediaTime: x.mediaTime })))
+  // c(탐색으로 중간에 들어감), d의 EN 큐(언어 전환 뒤 늦게 불러옴), 첫 큐(swap 때 위치 0)는 재지 않는다
+  expect(cueEvents.map((x) => `${x.type}:${x.cueId}`)).toEqual([
+    `cueShown:${a.id}`,
+    `cueHidden:${a.id}`,
+    `cueShown:${b.id}`,
+    `cueShown:${d.id}`,
+    `cueShown:${e.id}`,
+  ])
+  for (const x of cueEvents.filter((x) => x.type === 'cueShown')) {
+    expect(Math.abs(x.mediaTime - x.scheduledStart), x.cueId).toBeLessThanOrEqual(TOLERANCE_S)
+  }
+  // 그래도 화면은 따라간다: 탐색 뒤 c가 그려졌고, 끝에는 EN 자막이 보인다
+  const visible = (await page.evaluate(() => window.__visible ?? [])) as Seen[]
+  expect(visible.map((v) => v.cueId)).toContain(c.id)
+  const enE = en.find((x) => x.start === e.start)!
+  await expect(page.locator('.lab-subs-box .lab-subs-cue')).toHaveText([enE.body])
 })

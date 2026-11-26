@@ -138,11 +138,11 @@ describe('quality: 떨어진 프레임', () => {
       { type: 'droppedFrames', dropped: 3, total: 300, mediaTime: 10 },
     ])
   })
-  it('예전 WebKit은 webkit* 속성으로 읽는다', () => {
+  it('예전 WebKit은 webkit* 속성으로 읽는다(디코드 수에 떨어진 프레임이 들어 있어 더하지 않는다)', () => {
     const video = document.createElement('video') as HTMLVideoElement & Record<string, unknown>
     Object.defineProperty(video, 'getVideoPlaybackQuality', { value: undefined })
     video.webkitDecodedFrameCount = 97
     video.webkitDroppedFrameCount = 3
-    expect(readPlaybackQuality(video)).toEqual({ dropped: 3, total: 100 })
+    expect(readPlaybackQuality(video)).toEqual({ dropped: 3, total: 97 })
   })
 })

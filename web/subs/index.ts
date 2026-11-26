@@ -27,15 +27,17 @@ export function masterFor(kind: SubsKind, master: string): string {
 }
 
 export { createCustomRenderer, renderCues, stripCueTags, CUSTOM_BOX_CLASS, CUSTOM_CUE_CLASS } from './custom'
-export { createHlsRenderer, findSubtitleTrackIndex } from './hls'
+export { createHlsRenderer, findSubtitleTrackIndex, subtitlePreferenceFor } from './hls'
 export { createNativeRenderer } from './native'
 export {
-  CueDiff,
+  CueTracker,
   LANG_LABEL,
   LANG_TAG,
   cueBeaconBody,
   cueIdOf,
   cueOffsetMs,
   scheduledMark,
+  scheduledStartOf,
   toServiceLanguage,
+  watchContinuity,
 } from './cue'
