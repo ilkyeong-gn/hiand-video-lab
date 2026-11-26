@@ -169,6 +169,8 @@ function applyAutopilotAction(action: AutopilotAction): void {
   if (!manualLevels || pilotFinished) return
   record({ ...base(), type: 'levelRequested', choice: action.choice, mode: action.mode })
   engine.setLevel(action.choice, action.mode)
+  // UI 버튼(chooseQuality)과 같이 quality=saved로 연 화면에서만 저장한다(E7 자동 진행).
+  if (params.quality === 'saved') save(STORAGE_KEYS.quality, String(action.choice))
   markQuality()
 }
 

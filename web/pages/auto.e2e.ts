@@ -35,3 +35,13 @@ test('actions 일정대로 화질을 고르고 dur 뒤 멈춘다', async ({ page
   expect(requested).toEqual([720, 'auto'])
   expect(await page.evaluate(() => window.__lab!.video.paused)).toBe(true)
 })
+
+test('quality=saved면 자동 진행 화질도 저장하고, 다음 화면이 그 값으로 시작한다(E7)', async ({ page }) => {
+  test.setTimeout(60_000)
+  await page.goto('/lab.html?engine=hlsjs&quality=saved&run=e2e-e7&dur=3&actions=1:720')
+  await page.waitForFunction(() => window.__lab?.events.some((e) => e.type === 'saved'), null, { timeout: 30_000 })
+  await page.goto('/lab.html?engine=hlsjs&ladder=2&quality=saved&run=e2e-e7-next')
+  await page.waitForFunction(() => window.__lab?.events.some((e) => e.type === 'note' && /initial quality 720 \(saved\)/.test(e.text)), null, {
+    timeout: 30_000,
+  })
+})
