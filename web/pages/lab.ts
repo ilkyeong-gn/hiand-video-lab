@@ -14,7 +14,8 @@ import {
   type SubtitleRenderer,
   type SubtitleTrackSource,
 } from '../shared/contract.ts'
-import { type AutopilotAction, formatActions, parseAutopilot } from './autopilot.ts'
+import { type AutopilotAction, formatActions, parseAutopilot, parseHolds } from './autopilot.ts'
+import { createFullscreen, type FullscreenMode, fullscreenCapabilities, parseFullscreenMode } from './fullscreen.ts'
 import { cueEventToBeacon, engineEventToBeacon, epochMs, levelReporter } from './beacon.ts'
 import { type L3Modules, loadL3 } from './l3.ts'
 import { DroppedFramesReporter, FirstFrameTimer, isAutoplayBlocked, playErrorDetail } from './metrics.ts'
@@ -135,7 +136,63 @@ async function main(): Promise<void> {
   renderer = await attachSubtitles(l3, await contentPromise)
   debug.ready = true
   runAutopilot(true)
+  wireFullscreenAndHolds()
   startPlayback()
+}
+
+// ── 전체화면·정지 지점(감독자, P3 추가 검증) ─────────────────────────────────
+// 버튼(사용자 동작)으로 세 방식을 시험한다. 쿼리 fs=native|element|web이면 첫 playing 때 스크립트로도 시도해
+// 사용자 동작 없이 되는지 남긴다. holds=10.5,12.5면 그 시각에 멈춰 화면을 찍을 틈을 준다.
+
+function wireFullscreenAndHolds(): void {
+  const fs = createFullscreen(
+    video,
+    ui.stage,
+    (text, error) =>
+      record({ ...base(), ...(error ? { type: 'error' as const, fatal: false, detail: text } : { type: 'note' as const, text }) }),
+    (value) => {
+      window.VideoLab?.postMessage(JSON.stringify({ type: 'orientation', value }))
+      record({ ...base(), type: 'note', text: `orientation ${value}` })
+    },
+  )
+  record({ ...base(), type: 'note', text: `fullscreen caps ${fullscreenCapabilities(video, ui.stage)}` })
+  for (const button of ui.fullscreen.querySelectorAll<HTMLButtonElement>('button[data-fs]')) {
+    button.addEventListener('click', () => {
+      const mode = button.dataset.fs
+      if (mode === 'exit') fs.exit()
+      else fs.enter(mode as FullscreenMode)
+    })
+  }
+  const fsQuery = parseFullscreenMode(query.get('fs'))
+  const { holds, holdMs } = parseHolds(query)
+  video.addEventListener(
+    'playing',
+    () => {
+      if (fsQuery) fs.enter(fsQuery)
+      if (holds.length) watchHolds(holds, holdMs)
+    },
+    { once: true },
+  )
+}
+
+function watchHolds(holds: number[], holdMs: number): void {
+  const queue = [...holds]
+  let holding = false
+  const label = `lang=${params.lang ?? 'off'} subs=${params.subs} fs=${query.get('fs') ?? '-'}`
+  const check = () => {
+    const next = queue[0]
+    if (holding || next === undefined || video.currentTime < next) return
+    queue.shift()
+    holding = true
+    video.pause()
+    record({ ...base(), type: 'note', text: `hold start ${next} ${label}` })
+    window.setTimeout(() => {
+      record({ ...base(), type: 'note', text: `hold end ${next} ${label}` })
+      holding = false
+      if (!pilotFinished) void video.play().catch(() => undefined)
+    }, holdMs)
+  }
+  video.addEventListener('timeupdate', check)
 }
 
 // ── 자동 진행(감독자, P3) ───────────────────────────────────────────────────
@@ -454,6 +511,19 @@ function buildUi() {
       ),
     ),
   )
+  const fullscreen = el(
+    'section',
+    { 'data-role': 'fullscreen' },
+    el('h2', {}, '전체화면'),
+    el(
+      'div',
+      { class: 'buttons' },
+      el('button', { type: 'button', 'data-fs': 'native' }, '기본'),
+      el('button', { type: 'button', 'data-fs': 'element' }, '요소'),
+      el('button', { type: 'button', 'data-fs': 'web' }, '웹'),
+      el('button', { type: 'button', 'data-fs': 'exit' }, '나가기'),
+    ),
+  )
   const meta = el(
     'p',
     { class: 'meta' },
@@ -463,8 +533,9 @@ function buildUi() {
   quality.hidden = true
   subs.hidden = true
   orientation.hidden = true
-  app.replaceChildren(stage, status, el('div', { class: 'panel' }, quality, subs, orientation), meta)
-  return { video: videoEl, overlay, hud: hudBox, status, quality, qualityButtons, modeRow, subs, langSelect, orientation }
+  // 전체화면 버튼을 패널 맨 위에 둔다(adb 탭 좌표가 화질 버튼 수에 따라 흔들리지 않게)
+  app.replaceChildren(stage, status, el('div', { class: 'panel' }, fullscreen, quality, subs, orientation), meta)
+  return { video: videoEl, stage, overlay, hud: hudBox, status, quality, qualityButtons, modeRow, subs, langSelect, orientation, fullscreen }
 }
 
 function radio(value: Mode, label: string, checked: boolean): HTMLLabelElement {

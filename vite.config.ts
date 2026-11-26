@@ -101,6 +101,8 @@ export default defineConfig({
         lab: join(ROOT, 'web', 'lab.html'),
         'subs-test': join(ROOT, 'web', 'subs-test.html'),
         auto: join(ROOT, 'web', 'auto.html'),
+        seq: join(ROOT, 'web', 'seq.html'),
+        'i18n-test': join(ROOT, 'web', 'i18n-test.html'),
       },
     },
   },

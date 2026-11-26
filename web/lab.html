@@ -27,6 +27,11 @@
     .mode { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; color: var(--muted); }
     .meta { margin: 8px 16px; color: var(--muted); font-size: 12px; word-break: break-all; }
     .meta a { color: var(--muted); }
+    /* 웹 전체화면(감독자, P3): 영상 칸을 화면 가득. 브라우저 전체화면 API를 쓰지 않는다 */
+    body.web-fs { overflow: hidden; }
+    .stage.web-fs { position: fixed; inset: 0; z-index: 50; aspect-ratio: auto; width: 100vw; height: 100dvh; }
+    .stage.web-fs video { object-fit: contain; }
+    .stage:fullscreen video { object-fit: contain; }
   </style>
 </head>
 <body>

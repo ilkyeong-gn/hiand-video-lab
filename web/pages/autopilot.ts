@@ -36,6 +36,17 @@ export function formatActions(actions: AutopilotAction[]): string {
   return actions.map((a) => `${a.at}:${a.choice}${a.mode === 'immediate' ? ':i' : ''}`).join(',')
 }
 
+/** holds=10.5,12.5 — 그 미디어 시각에 멈춰 holdMs(기본 4000)만큼 두었다가 다시 재생한다(화면 캡처용) */
+export function parseHolds(query: URLSearchParams): { holds: number[]; holdMs: number } {
+  const holds = (query.get('holds') ?? '')
+    .split(',')
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n >= 0)
+    .sort((a, b) => a - b)
+  const ms = Number(query.get('holdMs'))
+  return { holds, holdMs: query.get('holdMs') !== null && Number.isFinite(ms) && ms > 0 ? ms : 4000 }
+}
+
 export function parseAutopilot(query: URLSearchParams, origin: string): AutopilotPlan {
   const durValue = Number(query.get('dur'))
   const dur = query.get('dur') !== null && Number.isFinite(durValue) && durValue > 0 ? durValue : null
