@@ -1,6 +1,6 @@
-// origin 시험: MIME, Range 206, CORS, 재생목록 쿼리 전파, API·비콘 응답, 요청 로그 한 줄의 모양, /admin/profile
+// origin 시험: MIME, Range 206, CORS, 재생목록 쿼리 전파, API·비콘 응답, 요청 로그 한 줄의 모양, /admin/profile, 이상한 입력
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -126,7 +126,7 @@ describe('재생목록 쿼리 전파', () => {
 
     // hls.js처럼 받은 주소에 CMCD를 덧붙여 요청한다
     const cmcd = encodeURIComponent('br=3029,ot=v,sid="sess-prop"')
-    const logged = nextRequestLog(t.lab)
+    const logged = nextRequestLog(t.lab, (l) => l.sid === 'sess-prop')
     const seg = await fetch(`${t.base}${t.tree.ladder}/720p/seg_000.m4s?${q}&CMCD=${cmcd}`)
     assert.equal(seg.status, 200)
     await seg.arrayBuffer()
@@ -196,7 +196,7 @@ describe('요청 로그 results/requests.jsonl', () => {
 
   test('한 줄의 모양: {t, method, path, status, bytes, ms, range?, rendition?, segment?, sid?, cmcd?, profile}', async () => {
     const cmcd = 'bl=12000,br=3029,d=6000,mtp=48000,ot=v,sf=h,sid="sess-1",cid="demo",su'
-    const logged = nextRequestLog(t.lab)
+    const logged = nextRequestLog(t.lab, (l) => l.sid === 'sess-1')
     const res = await fetch(`${t.base}${t.tree.ladder}/720p/seg_000.m4s?CMCD=${encodeURIComponent(cmcd)}`, {
       headers: { Range: 'bytes=0-999' },
     })
@@ -221,7 +221,7 @@ describe('요청 로그 results/requests.jsonl', () => {
   })
 
   test('선택 필드는 없으면 빠진다, 쿼리 sid가 먼저', async () => {
-    const logged = nextRequestLog(t.lab)
+    const logged = nextRequestLog(t.lab, (l) => l.sid === 'q-sid')
     await (await fetch(`${t.base}${t.tree.ladder}/master.m3u8?sid=q-sid&profile=steady-10m`)).text()
     const line = await logged
     assert.deepEqual(Object.keys(line), ['t', 'method', 'path', 'status', 'bytes', 'ms', 'sid', 'profile'])
@@ -245,7 +245,7 @@ describe('/admin/profile', () => {
     assert.equal(body.synthetic, true)
     assert.ok(body.profiles.includes('step-down'))
 
-    const logged = nextRequestLog(t.lab)
+    const logged = nextRequestLog(t.lab, (l) => l.path.endsWith('/init_1.mp4'))
     await (await fetch(`${t.base}${t.tree.ladder}/720p/init_1.mp4`)).arrayBuffer()
     assert.equal((await logged).profile, 'lte-trace')
 
@@ -276,6 +276,71 @@ describe('dist/web 정적 서빙', () => {
     const res = await fetch(`${t.base}/..%2fmedia%2fsubtitles%2fko.vtt`) // fetch가 %2e%2e는 미리 접으므로 %2f로
     assert.equal(res.status, 404)
     await res.text()
+  })
+
+  test('웹 폴더 자신(/.%2f)은 파일이 아니다: 옆의 web.html을 내주지 않는다', async () => {
+    writeFileSync(join(t.tree.dir, 'web.html'), 'SECRET next to webDir')
+    for (const p of ['/.%2f', '/.%2f.', '/%2e%2f']) {
+      const res = await fetch(`${t.base}${p}`)
+      const body = await res.text()
+      assert.doesNotMatch(body, /SECRET/, p)
+    }
+    const media = await fetch(`${t.base}/media/.%2f`)
+    assert.equal(media.status, 404)
+    await media.text()
+  })
+
+  test('읽을 수 없는 정적 파일은 500, 서버는 계속 산다', async () => {
+    const locked = join(t.tree.dir, 'web', 'locked.html')
+    writeFileSync(locked, 'x')
+    chmodSync(locked, 0o000)
+    try {
+      const res = await fetch(`${t.base}/locked.html`)
+      assert.equal(res.status, 500)
+      await res.text()
+    } finally {
+      chmodSync(locked, 0o644)
+    }
+    assert.equal((await fetch(`${t.base}/lab.html`)).status, 200)
+  })
+})
+
+describe('빈 쿼리와 이상한 입력에 죽지 않는다', () => {
+  test('빈 ?profile= 와 ?sid= 는 없는 것으로 다룬다', async () => {
+    const logged = nextRequestLog(t.lab, (l) => l.path.endsWith('/master.m3u8') && l.sid === undefined)
+    const res = await fetch(`${t.base}${t.tree.ladder}/master.m3u8?profile=&sid=`)
+    assert.equal(res.status, 200)
+    assert.equal(await res.text(), readFileSync(join(t.tree.dir, 'media/pattern/ladder-4/fmp4/master.m3u8'), 'utf8'))
+    const line = await logged
+    assert.equal(line.profile, 'none')
+    assert.equal('sid' in line, false)
+  })
+
+  test('빈 ?sid= 는 CMCD sid를 덮지 않는다', async () => {
+    const logged = nextRequestLog(t.lab, (l) => l.sid === 'from-cmcd')
+    const cmcd = encodeURIComponent('sid="from-cmcd"')
+    await (await fetch(`${t.base}${t.tree.ladder}/720p/init_1.mp4?sid=&profile=&CMCD=${cmcd}`)).arrayBuffer()
+    assert.equal((await logged).profile, 'none')
+  })
+
+  test('?profile=constructor·__proto__ 는 400', async () => {
+    for (const name of ['constructor', '__proto__', 'toString']) {
+      const res = await fetch(`${t.base}${t.tree.ladder}/720p/seg_000.m4s?profile=${name}`)
+      assert.equal(res.status, 400, name)
+      await res.text()
+    }
+    assert.equal((await fetch(`${t.base}/admin/profile?name=constructor`)).status, 400)
+  })
+
+  test('1MB 넘는 비콘은 413, 뒤 청크는 버리고 서버는 계속 산다', async () => {
+    const before = readFileSync(t.resultsFile('beacons.jsonl'), 'utf8')
+    const big = `${JSON.stringify({ run: 'big', session: 's', t: 1, type: 'note', text: 'x'.repeat(2 * 1024 * 1024) })}\n`
+    const res = await fetch(`${t.base}/beacon`, { method: 'POST', body: big })
+    assert.equal(res.status, 413)
+    await res.text()
+    assert.equal(readFileSync(t.resultsFile('beacons.jsonl'), 'utf8'), before)
+    const ok = await fetch(`${t.base}/beacon`, { method: 'POST', body: '{"run":"after","session":"s","t":2,"type":"note","text":"ok"}' })
+    assert.equal(ok.status, 204)
   })
 })
 

@@ -5,14 +5,24 @@
 //   /media/**                       MIME, Range 206, CORS, 대역폭 프로필(토큰 버킷), 요청 로그 results/requests.jsonl
 //   GET  /api/contents/:id          contract/content-<id>.json 그대로
 //   POST /beacon                    본문 JSON 한 줄(여러 줄도 됨)을 results/beacons.jsonl에 덧붙이고 204
-//   GET  /admin/profile?name=…      기본 대역폭 프로필을 바꾸고 시계를 0으로. name 없으면 지금 값
+//   GET  /admin/profile?name=…      기본 대역폭 프로필을 바꾸고 모든 시계를 0으로. name 없으면 지금 값
 //
 // 대역폭 프로필(origin/profiles.json): 미디어 요청의 쿼리 profile= 이 먼저, 없으면 /admin/profile 값(기본 none).
-// 프로필 시계와 토큰 버킷은 "링크"마다 하나다. 링크 = 쿼리 sid, 없으면 CMCD sid, 없으면 클라이언트 주소.
-// 링크의 프로필이 바뀌거나, 30초 넘게 요청이 없거나, /admin/profile이 다시 불리면 시계가 0부터 다시 간다.
+// 프로필 시계와 토큰 버킷은 "링크"마다 하나다(CONTRACT.md 7절).
+//   - sid가 있으면(쿼리 sid, 없으면 CMCD sid) 링크는 sid로만 나눈다. 시계는 그 sid의 첫 요청에서 시작해
+//     세션 내내 이어진다(쉬는 시간이 길어도 0으로 돌아가지 않는다).
+//   - sid가 없으면 클라이언트 주소로 묶고, 30초 넘게 요청·전송이 없으면 시계가 0부터 다시 간다.
+//   - 프로필이 바뀌면, profile=none 요청이 오면(링크를 지운다), /admin/profile이 불리면 시계가 0부터 다시 간다.
+// 토큰 버킷은 프로필 속도를 구간 경계에서 나눠 적분해 채우고, 기다리는 요청은 도착 순서(FIFO)로 내보낸다.
+// 클라이언트가 끊으면 기다리던 토큰 요청을 취소해 회선을 잠식하지 않는다.
+//
 // iOS 기본 플레이어는 하위 재생목록·세그먼트 주소에 쿼리를 붙이지 않으므로, .m3u8을 줄 때
 // 받은 쿼리 중 profile·sid만 안의 상대 주소(하위 재생목록, EXT-X-MAP, 세그먼트, EXT-X-MEDIA URI)에 붙여 준다
-// (이미 쿼리가 있으면 &). CMCD는 hls.js가 요청마다 따로 붙이므로 옮기지 않는다(계약 보충, 감독자 11/26).
+// (이미 쿼리가 있으면 &). CMCD는 hls.js가 요청마다 따로 붙이므로 옮기지 않는다(CONTRACT.md 7절).
+// 빈 값(?profile=, ?sid=)은 없는 것으로 다룬다.
+//
+// 요청 로그 한 줄: {t, method, path, status, bytes, ms, range?, rendition?, segment?, sid?, cmcd?, profile, aborted?}
+// status는 실제로 보낸 값, 응답 도중 클라이언트가 끊으면 aborted: true와 그때까지 보낸 bytes.
 //
 // 환경 변수: LAB_PORT(8080), LAB_MEDIA_DIR(media/ → .seed-media/), LAB_RESULTS_DIR(results/),
 //            LAB_PROFILE(기본 프로필, none), LAB_PROFILE_TIMESCALE(프로필 구간 길이 배율, 1)
@@ -49,9 +59,12 @@ export const MIME = {
 }
 
 const PROPAGATE = ['profile', 'sid'] // .m3u8 안 상대 주소로 옮겨 붙이는 쿼리
-const IDLE_RESET_MS = 30_000
-const BURST_SECONDS = 0.02 // 토큰 버킷 크기 = 지금 속도로 20ms 분량
+const IDLE_RESET_MS = 30_000 // sid 없는 링크만
+const PIECE_SECONDS = 0.02 // 한 번에 내보내는 조각 = 지금 속도로 20ms 분량
+const BURST_SECONDS = 0.1 // 버킷 상한 = 100ms 분량(조각 두 개보다 작지 않게). 타이머가 늦어도 토큰을 버리지 않는다
+const MIN_PIECE = 1024
 const MAX_PIECE = 64 * 1024
+const MAX_WAIT_MS = 50 // 속도가 바뀌는 순간을 놓치지 않게 이보다 오래 자지 않는다
 const BEACON_LIMIT = 1024 * 1024
 
 // ── 대역폭 프로필 ───────────────────────────────────────────────────────────
@@ -69,54 +82,119 @@ export function loadProfiles(file = join(ROOT, 'origin', 'profiles.json')) {
   return out
 }
 
-/** 프로필 시작 뒤 elapsed초일 때의 속도(bps). 제한 없음이면 Infinity */
-export function rateAt(profile, elapsed) {
+/** elapsed초에 걸린 구간: { bps, until(그 구간이 끝나는 elapsed초, 끝없으면 Infinity) } */
+export function stepAt(profile, elapsed) {
   const { steps, loop } = profile
-  if (!steps.length) return Infinity
-  const cycle = steps.every((s) => s.seconds !== null) ? steps.reduce((a, s) => a + s.seconds, 0) : null
-  let t = loop && cycle ? elapsed % cycle : elapsed
+  if (!steps.length) return { bps: Infinity, until: Infinity }
+  const finite = steps.every((s) => s.seconds !== null)
+  const cycle = loop && finite ? steps.reduce((a, s) => a + s.seconds, 0) : null
+  let start = cycle ? Math.floor(elapsed / cycle) * cycle : 0
   for (const s of steps) {
-    if (s.seconds === null || t < s.seconds) return s.bps
-    t -= s.seconds
+    if (s.seconds === null) return { bps: s.bps, until: Infinity }
+    if (elapsed < start + s.seconds) return { bps: s.bps, until: start + s.seconds }
+    start += s.seconds
   }
-  return steps[steps.length - 1].bps
+  return { bps: steps.at(-1).bps, until: Infinity }
 }
 
-/** 한 클라이언트의 회선. 프로필 시계와 토큰 버킷을 가진다. 같은 링크의 동시 요청은 버킷을 나눠 쓴다 */
-class Link {
-  constructor(profile, source, timeScale) {
+/** 프로필 시작 뒤 elapsed초일 때의 속도(bps). 제한 없음이면 Infinity */
+export const rateAt = (profile, elapsed) => stepAt(profile, elapsed).bps
+
+/** 프로필 시각 a초부터 b초까지 허락된 비트 수(구간 경계에서 나눠 적분). 단위는 bps × 프로필 초 */
+export function bitsBetween(profile, a, b) {
+  let bits = 0
+  for (let t = a; t < b; ) {
+    const { bps, until } = stepAt(profile, t)
+    if (bps === Infinity) return Infinity
+    const end = Math.min(b, until > t ? until : t + 1e-9)
+    bits += bps * (end - t)
+    t = end
+  }
+  return bits
+}
+
+const abortError = () => Object.assign(new Error('aborted'), { name: 'AbortError' })
+
+/** 한 클라이언트의 회선. 프로필 시계와 토큰 버킷을 가진다. 같은 링크의 동시 요청은 버킷을 도착 순서로 나눠 쓴다 */
+export class Link {
+  constructor(profile, timeScale = 1, now = performance.now()) {
     this.profile = profile
-    this.source = source
     this.timeScale = timeScale
-    this.t0 = performance.now()
-    this.last = this.t0
-    this.seen = this.t0
+    this.t0 = now
+    this.last = now
+    this.seen = now
     this.tokens = 0
+    this.queue = []
+    this.pumping = false
+  }
+
+  /** 실제 ms → 프로필 초 */
+  elapsed(now) {
+    return (now - this.t0) / 1000 / this.timeScale
   }
 
   bytesPerSecond(now = performance.now()) {
-    return rateAt(this.profile, (now - this.t0) / 1000 / this.timeScale) / 8
+    return rateAt(this.profile, this.elapsed(now)) / 8
   }
 
-  pieceSize() {
-    const r = this.bytesPerSecond()
-    return r === Infinity ? MAX_PIECE : Math.max(1024, Math.min(MAX_PIECE, Math.floor(r * BURST_SECONDS)))
+  pieceSize(now = performance.now()) {
+    const r = this.bytesPerSecond(now)
+    return r === Infinity ? MAX_PIECE : Math.max(MIN_PIECE, Math.min(MAX_PIECE, Math.floor(r * PIECE_SECONDS)))
   }
 
-  /** n바이트를 보낼 토큰이 찰 때까지 기다린다 */
-  async take(n) {
-    for (;;) {
-      const now = performance.now()
-      const rate = this.bytesPerSecond(now)
-      if (rate === Infinity) return
-      this.tokens = Math.min(this.tokens + (rate * (now - this.last)) / 1000, Math.max(n, rate * BURST_SECONDS))
-      this.last = now
-      if (this.tokens >= n) {
-        this.tokens -= n
-        return
+  capacity(now) {
+    const head = this.queue[0]?.n ?? 0
+    return Math.max(2 * head, 2 * this.pieceSize(now), this.bytesPerSecond(now) * BURST_SECONDS)
+  }
+
+  refill(now) {
+    if (now <= this.last) return
+    // 프로필 초 동안의 비트 × timeScale = 실제 초 동안의 비트(속도는 실제 초당 비트다)
+    const bytes = (bitsBetween(this.profile, this.elapsed(this.last), this.elapsed(now)) * this.timeScale) / 8
+    this.last = now
+    this.tokens = Math.min(this.tokens + bytes, this.capacity(now))
+  }
+
+  /** n바이트를 보낼 토큰을 얻을 때까지 기다린다. signal이 끊기면 AbortError로 끝나고 토큰은 쓰지 않는다 */
+  take(n, signal) {
+    if (signal?.aborted) return Promise.reject(abortError())
+    return new Promise((resolve, reject) => {
+      const waiter = { n, resolve, reject, signal }
+      if (signal) {
+        waiter.onAbort = () => {
+          const i = this.queue.indexOf(waiter)
+          if (i >= 0) this.queue.splice(i, 1)
+          reject(abortError())
+        }
+        signal.addEventListener('abort', waiter.onAbort, { once: true })
       }
-      const wait = rate > 0 ? ((n - this.tokens) / rate) * 1000 : 50
-      await delay(Math.min(Math.max(wait, 1), 50))
+      this.queue.push(waiter)
+      this.pump()
+    })
+  }
+
+  async pump() {
+    if (this.pumping) return
+    this.pumping = true
+    try {
+      while (this.queue.length) {
+        const now = performance.now()
+        this.seen = now // 전송 중에는 링크가 살아 있다
+        this.refill(now)
+        const head = this.queue[0]
+        if (this.tokens >= head.n) {
+          this.tokens -= head.n
+          this.queue.shift()
+          head.signal?.removeEventListener('abort', head.onAbort)
+          head.resolve()
+          continue
+        }
+        const rate = this.bytesPerSecond(now)
+        const wait = rate > 0 ? ((head.n - this.tokens) / rate) * 1000 : MAX_WAIT_MS
+        await delay(Math.min(Math.max(wait, 1), MAX_WAIT_MS))
+      }
+    } finally {
+      this.pumping = false
     }
   }
 }
@@ -160,7 +238,7 @@ function cmcdOf(url, headers) {
     .map((h) => headers[h])
     .filter(Boolean)
     .join(',')
-  const q = parseCmcd(url.searchParams.get('CMCD') ?? undefined)
+  const q = parseCmcd(url.searchParams.get('CMCD') || undefined)
   const h = parseCmcd(fromHeaders || undefined)
   return q || h ? { ...h, ...q } : undefined
 }
@@ -184,6 +262,7 @@ export function propagateQuery(playlist, query) {
 
 // ── 경로 도우미 ─────────────────────────────────────────────────────────────
 
+/** base 안의 파일 경로. base 자신이나 밖이면 null */
 function inside(base, urlPath) {
   let rel
   try {
@@ -193,7 +272,7 @@ function inside(base, urlPath) {
   }
   if (rel.includes('\0')) return null
   const file = resolve(base, `.${rel.startsWith('/') ? rel : `/${rel}`}`)
-  return file === base || file.startsWith(base + sep) ? file : null
+  return file.startsWith(base + sep) ? file : null
 }
 
 const isFile = (f) => f && existsSync(f) && statSync(f).isFile()
@@ -249,6 +328,7 @@ export function defaultMediaDir() {
  * @param {string} [opts.mediaDir] @param {string} [opts.webDir] @param {string} [opts.contractDir]
  * @param {string} [opts.resultsDir] @param {string} [opts.profilesFile]
  * @param {string} [opts.defaultProfile] @param {number} [opts.timeScale] 프로필 구간 길이 배율(시험에서 짧게)
+ * @param {number} [opts.idleResetMs] sid 없는 링크가 이만큼 쉬면 시계를 0으로(시험에서 짧게)
  */
 export function createLabServer(opts = {}) {
   const cfg = {
@@ -257,6 +337,7 @@ export function createLabServer(opts = {}) {
     contractDir: resolve(opts.contractDir ?? join(ROOT, 'contract')),
     resultsDir: resolve(opts.resultsDir ?? process.env.LAB_RESULTS_DIR ?? join(ROOT, 'results')),
     timeScale: opts.timeScale ?? Number(process.env.LAB_PROFILE_TIMESCALE ?? 1),
+    idleResetMs: opts.idleResetMs ?? IDLE_RESET_MS,
   }
   const profiles = loadProfiles(opts.profilesFile)
   const initial = opts.defaultProfile ?? process.env.LAB_PROFILE ?? 'none'
@@ -277,16 +358,21 @@ export function createLabServer(opts = {}) {
     }
   }
 
-  function linkFor(key, profileName, source) {
+  /** 링크 키: sid가 있으면 sid로만, 없으면 클라이언트 주소 */
+  const linkKey = (sid, address) => (sid ? `sid:${sid}` : `addr:${address ?? '?'}`)
+
+  /** 이 요청에 쓸 링크. profile이 none이면 링크를 지우고 null(다음 실행이 새 시계로 시작하게) */
+  function linkFor(key, hasSid, profileName) {
+    const profile = profiles[profileName]
+    if (!profile.steps.length) {
+      state.links.delete(key)
+      return null
+    }
     const now = performance.now()
     let link = state.links.get(key)
-    const stale =
-      !link ||
-      link.profile.name !== profileName ||
-      now - link.seen > IDLE_RESET_MS ||
-      (source === 'admin' && link.t0 < state.sinceMono)
+    const stale = !link || link.profile !== profile || (!hasSid && now - link.seen > cfg.idleResetMs)
     if (stale) {
-      link = new Link(profiles[profileName], source, cfg.timeScale)
+      link = new Link(profile, cfg.timeScale, now)
       state.links.set(key, link)
     }
     link.seen = now
@@ -300,32 +386,42 @@ export function createLabServer(opts = {}) {
   }
 
   /** 본문을 (필요하면 토큰 버킷으로 늦추며) 보낸다. 보낸 바이트를 counter.bytes에 센다 */
-  async function writeBody(req, res, source, link, counter) {
-    const chunks = Buffer.isBuffer(source) ? [source] : source
+  async function writeBody(res, source, link, counter) {
+    const ac = new AbortController()
+    const onClose = () => ac.abort()
+    res.once('close', onClose)
     const gone = () => res.destroyed || res.writableEnded
-    for await (const chunk of chunks) {
-      for (let off = 0; off < chunk.length; ) {
-        if (gone()) return
-        const piece = chunk.subarray(off, off + (link ? link.pieceSize() : chunk.length))
-        if (link) await link.take(piece.length)
-        if (gone()) return
-        counter.bytes += piece.length
-        off += piece.length
-        if (!res.write(piece)) await drainedOrClosed(res)
+    try {
+      const chunks = Buffer.isBuffer(source) ? [source] : source
+      for await (const chunk of chunks) {
+        for (let off = 0; off < chunk.length; ) {
+          if (gone()) return
+          const piece = chunk.subarray(off, off + (link ? link.pieceSize() : chunk.length))
+          if (link) await link.take(piece.length, ac.signal)
+          if (gone()) return
+          counter.bytes += piece.length
+          off += piece.length
+          if (!res.write(piece)) await drainedOrClosed(res)
+        }
       }
+      if (!gone()) res.end()
+    } catch (err) {
+      if (err.name !== 'AbortError') throw err
+    } finally {
+      res.off('close', onClose)
     }
-    if (!gone()) res.end()
   }
 
   function serveMedia(req, res, url, entry) {
     const file = inside(cfg.mediaDir, url.pathname.slice('/media'.length))
     Object.assign(entry, describeMediaPath(url.pathname))
     const cmcd = cmcdOf(url, req.headers)
-    const sid = url.searchParams.get('sid') ?? (typeof cmcd?.sid === 'string' ? cmcd.sid : undefined)
+    const sid = url.searchParams.get('sid') || (typeof cmcd?.sid === 'string' && cmcd.sid) || undefined
     if (sid) entry.sid = sid
     if (cmcd) entry.cmcd = cmcd
-    const asked = url.searchParams.get('profile')
-    if (asked && !profiles[asked]) return send(res, 400, { error: 'UNKNOWN_PROFILE', profiles: Object.keys(profiles) })
+    const asked = url.searchParams.get('profile') || undefined
+    if (asked && !Object.hasOwn(profiles, asked))
+      return send(res, 400, { error: 'UNKNOWN_PROFILE', profiles: Object.keys(profiles) })
     entry.profile = asked ?? state.profile
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'METHOD_NOT_ALLOWED' })
     if (!isFile(file)) return send(res, 404, 'not found', 'text/plain; charset=utf-8')
@@ -335,7 +431,7 @@ export function createLabServer(opts = {}) {
     let size
     if (ext === '.m3u8') {
       const q = new URLSearchParams()
-      for (const key of PROPAGATE) if (url.searchParams.has(key)) q.set(key, url.searchParams.get(key))
+      for (const key of PROPAGATE) if (url.searchParams.get(key)) q.set(key, url.searchParams.get(key))
       body = Buffer.from(propagateQuery(readFileSync(file, 'utf8'), q.toString()))
       size = body.length
     } else size = statSync(file).size
@@ -356,13 +452,13 @@ export function createLabServer(opts = {}) {
     res.setHeader('Content-Length', size === 0 ? 0 : end - start + 1)
     if (req.method === 'HEAD' || size === 0) return res.end()
 
-    const link = profiles[entry.profile].steps.length
-      ? linkFor(sid ?? req.socket.remoteAddress ?? '?', entry.profile, asked ? 'query' : 'admin')
-      : null
+    const link = linkFor(linkKey(sid, req.socket.remoteAddress), Boolean(sid), entry.profile)
     const source = body ? body.subarray(start, end + 1) : createReadStream(file, { start, end })
-    writeBody(req, res, source, link, entry.counter).catch((err) => {
+    writeBody(res, source, link, entry.counter).catch((err) => {
       console.error(`media ${url.pathname}: ${err.message}`)
-      res.destroy()
+      if (res.headersSent) return res.destroy()
+      res.removeHeader('Content-Range')
+      send(res, 500, { error: 'READ_FAILED' })
     })
   }
 
@@ -377,15 +473,19 @@ export function createLabServer(opts = {}) {
   function serveBeacon(req, res) {
     const chunks = []
     let size = 0
+    let tooLarge = false
     req.on('data', (c) => {
+      if (tooLarge) return // 413을 보낸 뒤 오는 청크는 버린다
       size += c.length
       if (size > BEACON_LIMIT) {
+        tooLarge = true
+        chunks.length = 0
+        res.setHeader('Connection', 'close')
         send(res, 413, { error: 'TOO_LARGE' })
-        req.destroy()
       } else chunks.push(c)
     })
     req.on('end', () => {
-      if (res.writableEnded) return
+      if (tooLarge || res.writableEnded) return
       const lines = Buffer.concat(chunks).toString('utf8').split('\n').map((l) => l.trim()).filter(Boolean)
       let items
       try {
@@ -405,7 +505,7 @@ export function createLabServer(opts = {}) {
   function serveAdmin(res, url) {
     const name = url.searchParams.get('name')
     if (name !== null) {
-      if (!profiles[name]) return send(res, 400, { error: 'UNKNOWN_PROFILE', profiles: Object.keys(profiles) })
+      if (!Object.hasOwn(profiles, name)) return send(res, 400, { error: 'UNKNOWN_PROFILE', profiles: Object.keys(profiles) })
       state.profile = name
       state.since = Date.now()
       state.sinceMono = performance.now()
@@ -424,16 +524,29 @@ export function createLabServer(opts = {}) {
 
   function serveWeb(req, res, url) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'METHOD_NOT_ALLOWED' })
-    let file = inside(cfg.webDir, url.pathname === '/' ? '/index.html' : url.pathname)
-    if (file && !isFile(file) && !extname(file)) file = `${file}.html`
+    const path = url.pathname === '/' ? '/index.html' : url.pathname
+    let file = inside(cfg.webDir, path)
+    if (!isFile(file) && !extname(path)) file = inside(cfg.webDir, `${path}.html`)
     if (!isFile(file)) {
       const hint = existsSync(cfg.webDir) ? '' : ` (${cfg.webDir} 없음 — pnpm build)`
       return send(res, 404, `not found${hint}`, 'text/plain; charset=utf-8')
     }
-    const size = statSync(file).size
-    res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream', 'Content-Length': size })
-    if (req.method === 'HEAD') return res.end()
-    createReadStream(file).pipe(res)
+    const type = MIME[extname(file)] ?? 'application/octet-stream'
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { 'Content-Type': type, 'Content-Length': statSync(file).size })
+      return res.end()
+    }
+    const stream = createReadStream(file)
+    stream.once('open', () => {
+      res.writeHead(200, { 'Content-Type': type, 'Content-Length': statSync(file).size })
+      stream.pipe(res)
+    })
+    stream.once('error', (err) => {
+      console.error(`web ${url.pathname}: ${err.message}`)
+      if (!res.headersSent) send(res, 500, 'read failed', 'text/plain; charset=utf-8')
+      else res.destroy()
+    })
+    res.once('close', () => stream.destroy())
   }
 
   const server = createServer((req, res) => {
@@ -473,6 +586,7 @@ export function createLabServer(opts = {}) {
           ...(entry.sid ? { sid: entry.sid } : {}),
           ...(entry.cmcd ? { cmcd: entry.cmcd } : {}),
           profile: entry.profile ?? state.profile,
+          ...(res.writableFinished ? {} : { aborted: true }),
         }
         appendLines(requestLog, `${JSON.stringify(line)}\n`)
         events.emit('request', line)
@@ -493,6 +607,8 @@ export function createLabServer(opts = {}) {
     state,
     profiles,
     config: cfg,
+    /** 시험용: sid(또는 주소)의 링크 */
+    link: (sid, address = '127.0.0.1') => state.links.get(linkKey(sid, address)),
     async listen(port = Number(process.env.LAB_PORT ?? 8080), host = '0.0.0.0') {
       server.listen(port, host)
       await once(server, 'listening')

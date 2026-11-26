@@ -1,5 +1,4 @@
 // 시험 도우미: 임시 폴더에 작은 미디어·웹 트리를 만들고, 임의 포트로 origin을 띄운다.
-import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -81,5 +80,13 @@ export function stream(url, { headers = {}, onChunk, signal } = {}) {
   })
 }
 
-/** 요청 로그 한 줄이 쓰일 때까지 기다린다 */
-export const nextRequestLog = (lab) => once(lab.events, 'request').then(([line]) => line)
+/** 조건에 맞는 요청 로그 한 줄이 쓰일 때까지 기다린다(앞 시험에서 끊은 요청의 줄이 늦게 올 수 있다) */
+export const nextRequestLog = (lab, match = () => true) =>
+  new Promise((resolve) => {
+    const onLine = (line) => {
+      if (!match(line)) return
+      lab.events.off('request', onLine)
+      resolve(line)
+    }
+    lab.events.on('request', onLine)
+  })
