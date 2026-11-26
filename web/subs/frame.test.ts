@@ -1,4 +1,5 @@
-// L5 subclock. subs=frame 렌더러 단위 시험: 큐 고르기, 재진입 무시, rVFC 없을 때 rAF 대체, 루프 멈춤·해제.
+// L5 subclock. subs=frame 렌더러 단위 시험: 큐 고르기, 재진입 무시, rVFC 없을 때 rAF 대체, 루프 멈춤·해제,
+// 소스 교체(swap)·늦은 VTT·숨김 탭 복귀·유한수가 아닌 시각.
 // jsdom은 미디어·TextTrack이 없어서 <track>.track, 재생 상태, 프레임 콜백을 흉내 내고 프레임을 손으로 돌린다.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { CueEvent, SubtitleRenderer, SubtitleTrackSource } from '../shared/contract'
@@ -24,15 +25,17 @@ function seedCues(lang: string): FakeCue[] {
   })
 }
 
-/** TextTrack 흉내: 끈(disabled) 트랙은 cues가 null */
+/** TextTrack 흉내: 끈(disabled) 트랙은 cues가 null, VTT를 받기 전(loaded 전)에는 빈 목록 */
 class FakeTextTrack extends EventTarget {
   mode: TextTrackMode = 'disabled'
+  loaded = false
   readonly activeCues = null
   constructor(private readonly list: FakeCue[]) {
     super()
   }
   get cues(): FakeCue[] | null {
-    return this.mode === 'disabled' ? null : this.list
+    if (this.mode === 'disabled') return null
+    return this.loaded ? this.list : []
   }
 }
 
@@ -153,7 +156,15 @@ async function setup({ rvfc = true }: { rvfc?: boolean } = {}) {
     },
     /** 이 언어의 VTT를 다 받았다 */
     loaded(srclang: string) {
-      video.querySelector<HTMLTrackElement>(`track[srclang="${srclang}"]`)!.dispatchEvent(new Event('load'))
+      const el = video.querySelector<HTMLTrackElement>(`track[srclang="${srclang}"]`)!
+      fakeTracks.get(el)!.loaded = true
+      el.dispatchEvent(new Event('load'))
+    },
+    /** swap 엔진처럼 pause 이벤트 없이 src를 바꾼다: 위치 0, paused(load 알고리즘), emptied */
+    swapSource() {
+      state.paused = true
+      state.currentTime = 0
+      fire('emptied')
     },
     state,
     fire,
@@ -230,14 +241,7 @@ describe('createFrameRenderer (rVFC)', () => {
     t.frame(6.6)
     expect(t.shown()).toEqual(['[06.0] Subtitle 6'])
     t.frame(8.0)
-    // 화질 교체(swap)처럼 소스를 바꾼다: emptied 때 위치 0, loadedmetadata에서 되살린 뒤 loadeddata
-    t.state.currentTime = 0
-    t.fire('emptied')
-    t.state.currentTime = 8.5
-    t.fire('loadeddata')
-    t.frame(8.53)
-    t.frame(10.0)
-    expect(t.log()).toEqual(['cueShown:c02@2.10', 'cueShown:c02@2.00', 'cueShown:c08@8.00', 'cueShown:c10@10.00'])
+    expect(t.log()).toEqual(['cueShown:c02@2.10', 'cueShown:c02@2.00', 'cueShown:c08@8.00'])
   })
 
   it('일시정지·끝·숨김 탭이면 루프를 멈추고, 재생하면 하나만 다시 건다. destroy는 콜백을 모두 푼다', async () => {
@@ -299,6 +303,153 @@ describe('createFrameRenderer (rVFC)', () => {
     t.frame(4.05)
     expect(t.shown()).toEqual([])
     expect(t.log()).toEqual(['cueShown:c02@2.05'])
+  })
+})
+
+describe.each([
+  ['rVFC', true],
+  ['rAF', false],
+] as const)('소스 교체(swap, %s): pause 없이 emptied → loadedmetadata → seeked → playing', (_clock, rvfc) => {
+  it('emptied에서 루프를 멈추고 자막을 비우며, 되살린 뒤 playing에서 다시 걸고 c00·c08을 재지 않는다', async () => {
+    const t = await setup({ rvfc })
+    t.loaded('ko')
+    t.play()
+    t.frame(8.05)
+    t.frame(8.4)
+    expect(t.shown()).toEqual(['[08.0] 자막 8'])
+    expect(t.log()).toEqual(['cueShown:c08@8.05'])
+
+    t.swapSource()
+    expect(t.pending.size, '걸린 프레임 콜백을 푼다').toBe(0)
+    expect(t.shown(), '위치 0의 c00을 그리지 않고 비운다').toEqual([])
+    // 교체 대기 중 VTT load가 와도 위치 0으로 그리지 않는다
+    t.loaded('ko')
+    expect(t.shown()).toEqual([])
+
+    // loadedmetadata에서 위치를 되살리고 곧바로 play (web/player/swap.ts와 같은 순서)
+    t.fire('loadedmetadata')
+    t.state.seeking = true
+    t.fire('seeking')
+    t.state.currentTime = 8.4
+    t.state.paused = false
+    t.fire('play')
+    t.fire('loadeddata') // 탐색 중이라 watchContinuity는 아직 맞추지 않는다
+    t.state.seeking = false
+    t.fire('seeked')
+    expect(t.shown()).toEqual(['[08.0] 자막 8'])
+    t.fire('playing')
+    expect(t.pending.size, '루프는 하나').toBe(1)
+    t.frame(8.45)
+    t.frame(10.02)
+    expect(t.log()).toEqual(['cueShown:c08@8.05', 'cueShown:c10@10.02'])
+  })
+
+  it('emptied 앞뒤로 콜백이 남아 있어도 멈춘 동안의 프레임은 그리지도 재지도 않는다', async () => {
+    const t = await setup({ rvfc })
+    t.loaded('ko')
+    t.play()
+    t.frame(8.05)
+    // src를 바꾼 직후, emptied 전에 걸려 있던 콜백이 위치 0으로 돈다
+    t.state.paused = true
+    t.frame(0)
+    expect(t.shown()).toEqual(['[08.0] 자막 8'])
+    expect(t.pending.size).toBe(0)
+    t.state.currentTime = 0
+    t.fire('emptied')
+    expect(t.shown()).toEqual([])
+    expect(t.log()).toEqual(['cueShown:c08@8.05'])
+  })
+})
+
+describe('createFrameRenderer: 늦은 VTT·숨김 탭 복귀·유한수가 아닌 시각', () => {
+  it('일시정지 중에 고른 언어의 VTT가 오면 이벤트 없이 맞추고 그린다', async () => {
+    const t = await setup()
+    t.play()
+    t.frame(1.0)
+    t.frame(2.5) // 아직 VTT가 없어 아무것도 그리지 않았다
+    t.pause()
+    t.loaded('ko')
+    expect(t.shown()).toEqual(['[02.0] 자막 2'])
+    expect(t.events, '이미 시작한 c02는 큰 어긋남으로 재지 않는다').toEqual([])
+    t.play()
+    t.frame(2.6)
+    t.frame(4.01)
+    expect(t.log()).toEqual(['cueShown:c04@4.01'])
+  })
+
+  it('고르지 않은 언어의 VTT load는 무시한다', async () => {
+    const t = await setup()
+    t.loaded('ko')
+    t.play()
+    t.frame(1.98) // currentTime은 2.00
+    t.pause()
+    t.loaded('en')
+    expect(t.shown()).toEqual([])
+    t.play()
+    t.frame(2.01)
+    expect(t.log()).toEqual(['cueShown:c02@2.01'])
+  })
+
+  it('숨김 탭에서 돌아올 때 탐색 중이면 다시 맞추지 않는다(seeked가 맞춘다)', async () => {
+    const t = await setup()
+    t.loaded('ko')
+    t.play()
+    t.frame(4.1)
+    visibility = 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+    // 숨김 동안 c00 한가운데로 되감기 시작
+    t.state.seeking = true
+    t.fire('seeking')
+    t.state.currentTime = 0.9
+    visibility = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    // 탐색이 끝나기 전에 들어온 옛 위치의 프레임: 멈춘(suspended) 상태라 재지 않는다
+    t.frame(4.2)
+    t.state.seeking = false
+    t.state.currentTime = 0.9
+    t.fire('seeked')
+    t.frame(0.95)
+    expect(t.shown()).toEqual(['[00.0] 자막 0'])
+    t.frame(2.0)
+    expect(t.log()).toEqual(['cueShown:c04@4.10', 'cueShown:c02@2.00'])
+  })
+
+  it('숨김 탭에서 돌아올 때 소스 교체 중이면 다시 맞추지 않는다(되살린 뒤 loadeddata가 맞춘다)', async () => {
+    const t = await setup()
+    t.loaded('ko')
+    t.play()
+    t.frame(8.05)
+    visibility = 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+    t.swapSource()
+    visibility = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(t.shown()).toEqual([])
+    // 탐색 없이 위치를 되살린 경우: loadeddata에서 watchContinuity가 맞춘다
+    t.state.currentTime = 8.5
+    t.fire('loadeddata')
+    t.play()
+    t.frame(8.6)
+    expect(t.shown()).toEqual(['[08.0] 자막 8'])
+    t.frame(10.0)
+    expect(t.log()).toEqual(['cueShown:c08@8.05', 'cueShown:c10@10.00'])
+  })
+
+  it.each([
+    ['rVFC', true],
+    ['rAF', false],
+  ] as const)('%s 시각이 유한수가 아니면 그 프레임을 건너뛰고 루프는 잇는다', async (_clock, rvfc) => {
+    const t = await setup({ rvfc })
+    t.loaded('ko')
+    t.play()
+    t.frame(2.05)
+    t.frame(Number.NaN)
+    expect(t.shown()).toEqual(['[02.0] 자막 2'])
+    expect(t.pending.size).toBe(1)
+    t.frame(2.5)
+    t.frame(3.81)
+    expect(t.log()).toEqual(['cueShown:c02@2.05', 'cueHidden:c02@3.81'])
+    expect(t.events.every((e) => Number.isFinite(e.mediaTime))).toBe(true)
   })
 })
 

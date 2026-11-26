@@ -3,7 +3,8 @@
 // custom 자막이 최대 250ms 늦게 뜨는지, 프레임마다 track.cues에서 직접 고르면 줄어드는지 비교하려는 것이다.
 //
 // 시계: video.requestVideoFrameCallback이 있으면 콜백의 metadata.mediaTime(화면에 올라간 프레임의 미디어 시각),
-// 없으면 requestAnimationFrame 안의 video.currentTime. 일시정지·끝·숨김 탭이면 루프를 멈춘다.
+// 없으면 requestAnimationFrame 안의 video.currentTime. 일시정지·끝·숨김 탭·소스 교체(emptied)면 루프를 멈추고
+// play·playing에서 다시 건다. 시각이 유한수가 아닌 프레임은 건너뛴다.
 // 트랙 붙이기·언어 고르기·모드 지키기는 TrackSet, 이벤트 규칙(재진입·탐색·emptied·언어 전환)은 CueTracker와 같다.
 import type { CueEvent, PlaybackEngine, ServiceLanguage, SubtitleRenderer, SubtitleTrackSource } from '../shared/contract'
 import { CueTracker, Emitter, watchContinuity } from './cue'
@@ -71,17 +72,20 @@ export function createFrameRenderer(): SubtitleRenderer {
     return el && el.track.mode !== 'disabled' ? el.track : null
   }
 
-  /** 시각 t에 보일 큐를 그린다. 바뀌었을 때만 DOM을 고친다 */
-  const draw = (t: number): TextTrackCue[] => {
-    const track = selectedTrack()
-    const cues = pickCues(track, t)
-    const lang = track ? set.selected : null
+  /** 큐 목록을 그린다. 바뀌었을 때만 DOM을 고친다 */
+  const paint = (cues: TextTrackCue[], lang: ServiceLanguage | null): TextTrackCue[] => {
     if (!sameCues(cues, drawn) || lang !== drawnLang) {
       drawn = cues
       drawnLang = lang
       if (box) renderCues(box, cues, lang)
     }
     return drawn
+  }
+
+  /** 시각 t에 보일 큐를 그린다 */
+  const draw = (t: number): TextTrackCue[] => {
+    const track = selectedTrack()
+    return paint(pickCues(track, t), track ? set.selected : null)
   }
 
   /** 연속 재생 중 한 프레임: 그리고, 새로 시작한 큐만 CueEvent로 낸다 */
@@ -91,7 +95,16 @@ export function createFrameRenderer(): SubtitleRenderer {
   const resync = () => {
     if (!video) return
     const t = video.currentTime
-    tracker.resync(draw(t), t)
+    if (Number.isFinite(t)) tracker.resync(draw(t), t)
+  }
+
+  /**
+   * 루프 밖에서 다시 맞출 때(VTT 도착·숨김 탭에서 복귀). 탐색·소스 교체 중이면 건드리지 않는다:
+   * 그 끝의 seeked·loadeddata·playing에서 watchContinuity가 다시 맞추고 그린다
+   */
+  const settle = () => {
+    if (!video || tracker.suspended || video.seeking) return
+    resync()
   }
 
   const running = (): boolean =>
@@ -102,16 +115,25 @@ export function createFrameRenderer(): SubtitleRenderer {
     cancelFrame = null
   }
 
-  /** 재생 중이면 프레임 루프를 건다(이미 걸려 있으면 그대로). 멈춤은 pause 이벤트가 없어도 다음 프레임에서 알아챈다 */
+  /**
+   * 재생 중이면 프레임 루프를 건다(이미 걸려 있으면 그대로). pause 이벤트 없이 멈춰도(소스 교체 직후 등)
+   * 다음 프레임에서 그리기 전에 알아채고 그 프레임을 버린다
+   */
   const loop = () => {
     const v = video
     if (!v || cancelFrame || !running()) return
     cancelFrame = requestFrame(v, (mediaTime) => {
       cancelFrame = null
-      if (video !== v) return
-      tick(mediaTime)
+      if (video !== v || !running()) return
+      if (Number.isFinite(mediaTime)) tick(mediaTime)
       loop()
     })
+  }
+
+  /** 소스 교체(swap은 pause 없이 src를 바꾼다): 루프를 멈추고 자막을 비운다. 되살린 뒤 play·playing에서 다시 건다 */
+  const onEmptied = () => {
+    stop()
+    paint([], drawnLang)
   }
 
   const detach = () => {
@@ -141,19 +163,20 @@ export function createFrameRenderer(): SubtitleRenderer {
       tracker = new CueTracker(el.currentTime)
       cleanups.push(watchContinuity(el, tracker, resync))
 
-      // 재생 중이 아니면 루프가 없으니, VTT를 다 받은 때·소스 교체 때 지금 보일 큐를 한 번 그린다
-      const drawIfIdle = () => {
-        if (!cancelFrame && video) tick(video.currentTime)
-      }
-      for (const trackEl of set.trackElements.values()) {
-        trackEl.addEventListener('load', drawIfIdle)
-        cleanups.push(() => trackEl.removeEventListener('load', drawIfIdle))
+      // 고른 언어의 VTT가 루프가 멈춘 때(일시정지·끝·숨김 탭) 도착하면 이벤트 없이 맞추고 그린다.
+      // 재생 중이면 다음 프레임이 그린다
+      for (const [lang, trackEl] of set.trackElements) {
+        const onLoad = () => {
+          if (lang === set.selected && !cancelFrame) settle()
+        }
+        trackEl.addEventListener('load', onLoad)
+        cleanups.push(() => trackEl.removeEventListener('load', onLoad))
       }
       const doc = el.ownerDocument
       // 숨김 탭 동안은 프레임을 보지 못했으니, 돌아오면 탐색 뒤처럼 이벤트 없이 맞추고 그 뒤 새로 시작한 큐만 잰다
       const onVisibility = () => {
         if (doc.visibilityState === 'hidden') return stop()
-        resync()
+        settle()
         loop()
       }
       const pairs: Array<[string, () => void]> = [
@@ -161,7 +184,7 @@ export function createFrameRenderer(): SubtitleRenderer {
         ['playing', loop],
         ['pause', stop],
         ['ended', stop],
-        ['emptied', drawIfIdle],
+        ['emptied', onEmptied],
       ]
       for (const [name, fn] of pairs) el.addEventListener(name, fn)
       doc.addEventListener('visibilitychange', onVisibility)

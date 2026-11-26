@@ -215,6 +215,51 @@ test('frame (engine=hlsjs): 재진입·탐색 뒤 이미 시작한 c00·c06은 �
   expect(drawnAt('c06', 6.85, 7.8), 'c06 탐색 뒤 그림').toBe(true)
 })
 
+test('frame (engine=native): swap처럼 pause 없이 src를 바꿔도 되살린 뒤 루프가 다시 돌고 c00을 그리거나 재지 않는다', async ({ page }) => {
+  await skipIfNoNativeHls(page, 'native')
+  await watchScreen(page)
+  await page.goto('/subs-test.html?subs=frame&lang=KO&engine=native&run=e2e-frame-swap')
+  await waitReady(page)
+
+  // c04가 보이는 도중 src를 다시 넣고 loadedmetadata에서 위치를 되살린 뒤 곧바로 play(web/player/swap.ts와 같은 순서)
+  await waitForTime(page, 4.5)
+  const screenBefore = await page.evaluate(() => {
+    const v = window.__subsTest!.video
+    const t = v.currentTime
+    v.addEventListener(
+      'loadedmetadata',
+      () => {
+        v.currentTime = t
+        void v.play()
+      },
+      { once: true },
+    )
+    v.src = v.currentSrc
+    return window.__frameScreen!.length
+  })
+  await waitForTime(page, 8.4, true)
+
+  const cueEvents = await cueEventsOf(page)
+  printEvents('frame swap', cueEvents)
+  // c04는 교체로 끊겨 cueHidden 없이 맞춘다. 되살린 뒤 새로 시작한 c06·c08은 잰다
+  expect(cueEvents.map((e) => `${e.type}:${e.cueId}`)).toEqual([
+    'cueShown:c02',
+    'cueHidden:c02',
+    'cueShown:c04',
+    'cueShown:c06',
+    'cueHidden:c06',
+    'cueShown:c08',
+  ])
+  for (const e of cueEvents.filter((x) => x.type === 'cueShown')) {
+    expect(Math.abs(e.mediaTime - e.scheduledStart), `${e.cueId} mediaTime ${e.mediaTime}`).toBeLessThanOrEqual(TOLERANCE_S)
+  }
+  // 교체 대기(위치 0) 동안 c00을 그리지 않았고, 되살린 뒤 화면이 c04→c06→c08을 따라갔다
+  const after = (await screenOf(page)).slice(screenBefore)
+  console.table(after.map((s) => ({ ids: s.ids.join(','), mediaTime: s.mediaTime })))
+  expect(after.some((s) => s.ids.includes('c00')), 'swap 뒤 c00').toBe(false)
+  for (const id of ['c06', 'c08']) expect(after.some((s) => s.ids.includes(id)), `swap 뒤 ${id}`).toBe(true)
+})
+
 test('/lab subs=frame: 비콘 cue의 renderer가 frame이다', async ({ page }) => {
   const beaconBodies = collectBeacons(page)
   await page.goto('/lab.html?engine=hlsjs&subs=frame&quality=auto&run=e2e-frame')
