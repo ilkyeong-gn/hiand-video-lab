@@ -25,6 +25,10 @@ steps.forEach((step, index) => {
 })
 app.replaceChildren(h1, list)
 
+// 끝나면 then(다음 연쇄 주소)으로 간다
+const then = query.get('then')
+if (done && then) window.setTimeout(() => location.assign(then), Math.max(0, wait) * 1000)
+
 if (!done) {
   const next = new URLSearchParams(query)
   next.set('i', String(i + 1))

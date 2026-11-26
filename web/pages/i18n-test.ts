@@ -30,3 +30,10 @@ const ua = document.createElement('p')
 ua.className = 'ua'
 ua.textContent = navigator.userAgent
 app.append(ua)
+
+// 자동 진행: next가 있으면 wait초(기본 8) 뒤 그리로 간다(화면 캡처 틈)
+{
+  const q = new URLSearchParams(location.search)
+  const next = q.get('next')
+  if (next) window.setTimeout(() => location.assign(next), Math.max(0, Number(q.get('wait') ?? 8)) * 1000)
+}
