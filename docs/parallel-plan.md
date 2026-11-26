@@ -189,3 +189,10 @@ hc ls --all                            # 남은 터미널 점검 (docs/05 §4 5�
 - 이 ffmpeg 9.1 빌드에는 `drawtext`가 없다. 렌디션 표시는 색 상자(1080p 빨강, 720p 초록, 480p 파랑, 360p 노랑)로, 시간은 `testsrc` 타임스탬프로 바꿨다.
 - L2·L3가 L1을 기다리지 않도록 dev/preview 서버(`vite.config.ts`)가 `/media`, `/api/contents/:id`, `/beacon`을 흉내 내고, 12초 씨앗 미디어(`pnpm seed`)를 각 worktree에 미리 만들어 뒀다.
 - **리뷰어를 Codex에서 agy(Antigravity CLI 1.5.17)로 바꿨다(사용자 요청).** `scripts/review-lane.sh`가 diff를 `~/.herdr/worktrees/hiand-video-lab/_reviews/<lane>.diff`로 뽑고, `agy --mode plan --sandbox -p`(읽기 전용, 비대화형)로 리뷰해 `<lane>.review.md`에 남긴다. agy 비대화형은 셸 명령이 자동 거부되므로 diff는 파일로 준다. 모델은 agy 기본 설정(Gemini 4 Neon XHigh)이다. `hc run --bg --name rv-<lane>`으로 **라벨 없이** 띄운다. 라벨을 붙이면 Space에 탭이 생기고, 그 탭을 닫으면 리뷰도 끝난다(2026-11-26 첫 리뷰가 이렇게 끝났다). 끝나면 감독자에게 종료 알림이 온다. `lab-reviewer`(Codex) 템플릿은 지웠다.
+
+## P1·P2 결과 (2026-11-26 15:00 무렵)
+
+- 레인 4개 완료. 리뷰(agy) 4건에서 높음 10, 중간 20여 개를 찾았다. 하나(이미 해결된 profile 전파)를 빼고 모두 고쳤다. 레인 사이에 걸린 것은 계약 7절로 보강했다(`quality`·`cap`, `sid` 쿼리, `aborted`, e2e 씨앗 미디어 고정).
+- main `e16c74f`: 타입 검사, 단위 126, e2e 20, origin 시험 70개를 5회 연속 통과했다. 실제 origin을 통한 Chromium 스모크(`scripts/smoke-origin.mjs`)도 8/8 통과했다.
+- 통합에서만 드러난 문제 2개를 고쳤다. player의 HUD 시험이 L3가 없다고 가정했고, origin의 413 비콘 시험이 시간 순서에 기대 흔들렸다.
+- 정리: 워커 l1-be·l2-player·l3-subs와 리뷰 기록, 레인 worktree 3개, `lane/*` 브랜치, 레인 Space 3개를 지웠다. 남긴 것은 main Space의 `origin` 탭(서버 :8080)과 app-shell Space(앱 워커 t2k, 복제본)다.
