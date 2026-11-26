@@ -82,3 +82,4 @@ hc send t1h "[<lane>] question: <질문 하나>"   # 보낸 뒤 그 질문에 �
 - 2026-11-26: `/lab`은 master 재생목록 주소(`master*.m3u8`)에 `profile`과 함께 `sid=<session>`을 붙인다. origin은 `sid`도 하위 URI에 이어 붙이고, 프로필 시계와 요청 로그를 `sid` 기준으로 나눈다. 이유는 be-stub 리뷰다. iOS `native`·`swap`은 CMCD를 보내지 않아 회차가 섞였다.
 - 2026-11-26: e2e(Playwright)는 `LAB_MEDIA_DIR`가 없으면 `.seed-media`(12초)를 쓴다. `media/`가 생겨도 시험 기대값은 씨앗 미디어 기준이다.
 - 2026-11-26: origin 요청 로그 한 줄에 선택 필드 `aborted`(boolean)를 더한다. 응답 도중 클라이언트가 끊으면 `aborted: true`, `status`는 실제로 보낸 값 그대로, `bytes`는 그때까지 보낸 양이다.
+- 2026-11-26(P3): `/lab.html`에 자동 진행 쿼리 `actions`(첫 playing 뒤 `초:화질[:i]` 목록), `dur`(초), `next`(같은 출처 주소)를 더했다. `/auto.html`은 실험 묶음·엔진·반복·길이를 받아 조건을 차례로 돈다(E7 제외). L2 레인이 끝나 `web/pages/`의 이 부분과 `web/auto.html`은 감독자가 맡는다.

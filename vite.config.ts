@@ -100,6 +100,7 @@ export default defineConfig({
         index: join(ROOT, 'web', 'index.html'),
         lab: join(ROOT, 'web', 'lab.html'),
         'subs-test': join(ROOT, 'web', 'subs-test.html'),
+        auto: join(ROOT, 'web', 'auto.html'),
       },
     },
   },

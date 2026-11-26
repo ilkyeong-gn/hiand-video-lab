@@ -14,6 +14,7 @@ import {
   type SubtitleRenderer,
   type SubtitleTrackSource,
 } from '../shared/contract.ts'
+import { type AutopilotAction, formatActions, parseAutopilot } from './autopilot.ts'
 import { cueEventToBeacon, engineEventToBeacon, epochMs, levelReporter } from './beacon.ts'
 import { type L3Modules, loadL3 } from './l3.ts'
 import { DroppedFramesReporter, FirstFrameTimer, isAutoplayBlocked, playErrorDetail } from './metrics.ts'
@@ -128,11 +129,57 @@ async function main(): Promise<void> {
   if (!loaded || fatalError) {
     record({ ...base(), type: 'note', text: `playback not started: ${fatalError ?? 'load failed'}` })
     debug.ready = true
+    runAutopilot(false)
     return
   }
   renderer = await attachSubtitles(l3, await contentPromise)
   debug.ready = true
+  runAutopilot(true)
   startPlayback()
+}
+
+// ── 자동 진행(감독자, P3) ───────────────────────────────────────────────────
+// actions·dur·next 쿼리(autopilot.ts). 첫 playing 뒤 일정대로 화질을 고르고, dur초 뒤 끝내고 next로 간다.
+// 재생이 시작되지 않아도 dur+20초 뒤 next로 넘어가 자동 진행 연쇄가 멈추지 않게 한다.
+
+const pilot = parseAutopilot(query, location.origin)
+let pilotFinished = false
+
+function runAutopilot(started: boolean): void {
+  if (pilot.actions.length === 0 && pilot.dur === null) return
+  record({
+    ...base(),
+    type: 'note',
+    text: `autopilot actions=${formatActions(pilot.actions) || '-'} dur=${pilot.dur ?? '-'} next=${pilot.next ? 'yes' : 'no'}`,
+  })
+  const guard = window.setTimeout(() => finishAutopilot('timeout'), ((pilot.dur ?? 60) + 20) * 1000)
+  if (!started) return
+  video.addEventListener(
+    'playing',
+    () => {
+      window.clearTimeout(guard)
+      for (const action of pilot.actions) window.setTimeout(() => applyAutopilotAction(action), action.at * 1000)
+      if (pilot.dur !== null) window.setTimeout(() => finishAutopilot('end'), pilot.dur * 1000)
+    },
+    { once: true },
+  )
+}
+
+function applyAutopilotAction(action: AutopilotAction): void {
+  if (!manualLevels || pilotFinished) return
+  record({ ...base(), type: 'levelRequested', choice: action.choice, mode: action.mode })
+  engine.setLevel(action.choice, action.mode)
+  markQuality()
+}
+
+function finishAutopilot(reason: 'end' | 'timeout'): void {
+  if (pilotFinished) return
+  pilotFinished = true
+  record({ ...base(), type: 'note', text: `autopilot ${reason}` })
+  video.pause()
+  const next = pilot.next
+  // 비콘이 나갈 틈을 조금 두고 넘어간다. 떠날 때 pagehide가 droppedFrames 최종값을 보낸다.
+  if (next) window.setTimeout(() => location.assign(next), 300)
 }
 
 // ── 이벤트 → BeaconEvent ────────────────────────────────────────────────────
