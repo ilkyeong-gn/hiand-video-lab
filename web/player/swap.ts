@@ -1,5 +1,6 @@
 // L2 player 소유. 화질별 단일 마스터(master-<h>p.m3u8)로 src를 바꿔 화질을 고정한다. iOS 전 버전 대상.
-// 바꾸기 직전의 currentTime과 재생 상태를 저장했다가 loadedmetadata에서 되살린다. auto는 master.m3u8.
+// 바꾸기 직전의 currentTime과 재생 상태를 저장했다가 loadedmetadata에서 위치를 옮기고, seeked 뒤에 재생한다. auto는 master.m3u8.
+// (먼저 play하면 0초 프레임·c00 자막이 잠깐 뜨고 끊김이 일찍 끝난 것으로 잡힌다.)
 // src를 바꾸면 재생이 멈추므로(load 알고리즘이 paused를 켠다) waiting이 안 올 수 있다. 그래서 끊김 시작을 직접 알린다.
 import type { Height, Level, LevelChoice, PlaybackEngine, PlaybackSource } from '../shared/contract.ts'
 import { Emitter, errorDetail, HEIGHTS, listen, mediaErrorEvent, now } from './common.ts'
@@ -37,14 +38,30 @@ export function createSwapEngine(fetchText: FetchText = defaultFetchText): Playb
   const fail = (fatal: boolean, detail: string) => emitter.emit({ type: 'error', fatal, detail, at: now() })
 
   function switched(target: HTMLVideoElement): void {
-    lastHeight = target.videoHeight
-    emitter.emit({ type: 'levelSwitched', height: target.videoHeight, auto: choice === 'auto', at: now() })
+    const height = target.videoHeight
+    lastHeight = height
+    // 프레임 크기를 아직 모르면 알리지 않는다. 크기가 정해질 때 resize가 알린다.
+    if (!height) return
+    emitter.emit({ type: 'levelSwitched', height, auto: choice === 'auto', at: now() })
   }
 
   function finishRestore(target: HTMLVideoElement): void {
+    const done = restore
     restore = null
     seeking = false
+    if (done && !done.wasPaused) {
+      target.play().catch((err: unknown) => {
+        if (restore) return // 그 사이 또 바꿨다. 새 교체가 끊김과 재생을 맡는다
+        stalls?.close()
+        fail(false, `play after swap: ${errorDetail(err)}`)
+      })
+    }
     switched(target)
+  }
+
+  function resetRestore(): void {
+    restore = null
+    seeking = false
   }
 
   function swapTo(target: HTMLVideoElement, url: string): void {
@@ -56,14 +73,10 @@ export function createSwapEngine(fetchText: FetchText = defaultFetchText): Playb
   }
 
   function onLoadedMetadata(target: HTMLVideoElement): void {
-    const pendingRestore = restore
-    if (!pendingRestore) return
-    if (!pendingRestore.wasPaused) {
-      target.play().catch((err: unknown) => fail(false, `play after swap: ${errorDetail(err)}`))
-    }
-    if (pendingRestore.time > 0) {
+    if (!restore) return
+    if (restore.time > 0) {
       seeking = true
-      target.currentTime = pendingRestore.time
+      target.currentTime = restore.time
     } else {
       finishRestore(target)
     }
@@ -86,7 +99,11 @@ export function createSwapEngine(fetchText: FetchText = defaultFetchText): Playb
           if (restore || !target.videoHeight || target.videoHeight === lastHeight) return
           switched(target)
         }),
-        listen(target, 'error', () => emitter.emit(mediaErrorEvent(target))),
+        listen(target, 'error', () => {
+          // 교체 중 오류면 저장한 위치·재생 상태를 버린다(끊김은 watchStalls가 error에서 닫는다).
+          resetRestore()
+          emitter.emit(mediaErrorEvent(target))
+        }),
       ]
 
       let first = urlFor(choice)

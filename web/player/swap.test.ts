@@ -35,7 +35,7 @@ describe('swap engine', () => {
     ])
   })
 
-  it('재생 중 바꾸면 위치·재생 상태를 저장했다가 loadedmetadata에서 되살린다', async () => {
+  it('재생 중 바꾸면 위치·재생 상태를 저장했다가 loadedmetadata에서 위치를 옮기고 seeked 뒤에 재생한다', async () => {
     const { engine, video, events, load } = await setup()
     await load()
     video.fire('playing')
@@ -52,10 +52,11 @@ describe('swap engine', () => {
     video.fire('resize') // 되살리는 중의 resize는 바로 알리지 않는다
     video.fire('loadedmetadata')
     expect(video.currentTime).toBe(3.2)
-    expect(video.playCalls).toBe(1)
+    expect(video.playCalls).toBe(0) // 0초에서 먼저 재생하지 않는다
     expect(events).toHaveLength(1)
 
     video.fire('seeked')
+    expect(video.playCalls).toBe(1)
     expect(events[1]).toMatchObject({ type: 'levelSwitched', height: 720, auto: false })
     video.fire('playing')
     expect(events[2]).toMatchObject({ type: 'stall', phase: 'end' })
@@ -116,5 +117,64 @@ describe('swap engine', () => {
     expect(engine.currentChoice()).toBe('auto')
     expect(engine.levels().map((level) => level.height)).toEqual([1080, 720])
     expect(events).toEqual([expect.objectContaining({ type: 'error', fatal: false })])
+  })
+
+  it('되살릴 때 프레임 크기가 아직 0이면 알리지 않고, 크기가 정해진 resize에서 한 번 알린다', async () => {
+    const { engine, video, events, load } = await setup()
+    await load()
+    video.currentTime = 2
+    engine.setLevel(720)
+    video.videoHeight = 0
+    video.fire('loadedmetadata')
+    video.fire('seeked')
+    expect(events).toEqual([])
+    video.videoHeight = 720
+    video.fire('resize')
+    video.fire('resize')
+    expect(events).toEqual([expect.objectContaining({ type: 'levelSwitched', height: 720, auto: false })])
+  })
+
+  it('교체 중 오류가 나면 저장한 위치·재생 상태·끊김을 버린다', async () => {
+    const { engine, video, events, load } = await setup()
+    await load()
+    video.fire('playing')
+    video.paused = false
+    video.currentTime = 6
+    engine.setLevel(720)
+    video.fire('error')
+    expect(events.map((event) => event.type)).toEqual(['stall', 'stall', 'error'])
+    expect(events[1]).toMatchObject({ phase: 'end' })
+
+    // 오류 뒤에는 resize가 다시 알려지고, 다음 교체는 그때의 위치를 쓴다
+    events.length = 0
+    video.videoHeight = 720
+    video.fire('resize')
+    expect(events).toEqual([expect.objectContaining({ type: 'levelSwitched', height: 720 })])
+    video.currentTime = 1.5
+    engine.setLevel(480)
+    video.fire('loadedmetadata')
+    expect(video.currentTime).toBe(1.5)
+  })
+
+  it('교체 뒤 play가 거부되면 끊김을 닫고 non-fatal error를 낸다', async () => {
+    const { engine, video, events, load } = await setup()
+    await load()
+    video.fire('playing')
+    video.paused = false
+    video.currentTime = 4
+    video.videoHeight = 720
+    engine.setLevel(720)
+    video.rejectNextPlay = new DOMException('no gesture', 'NotAllowedError')
+    video.fire('loadedmetadata')
+    video.fire('seeked')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(events.map((event) => `${event.type}${'phase' in event ? `:${event.phase}` : ''}`)).toEqual([
+      'stall:start',
+      'levelSwitched',
+      'stall:end',
+      'error',
+    ])
+    expect(events[3]).toMatchObject({ fatal: false, detail: expect.stringContaining('NotAllowedError') })
   })
 })

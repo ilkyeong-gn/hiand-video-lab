@@ -13,7 +13,17 @@ describe('parseLabParams', () => {
       profile: 'none',
       content: 'demo',
       run: 'dev',
+      quality: 'saved',
+      cap: false,
     })
+  })
+
+  it('quality=auto|높이|saved, cap=1 (CONTRACT.md 7절)', () => {
+    expect(parseLabParams('?quality=auto&cap=1')).toMatchObject({ quality: 'auto', cap: true })
+    expect(parseLabParams('?quality=720').quality).toBe(720)
+    expect(parseLabParams('?quality=saved').quality).toBe('saved')
+    expect(parseLabParams('?quality=240').quality).toBe('saved')
+    expect(parseLabParams('?cap=0').cap).toBe(false)
   })
 
   it('쿼리 값을 읽는다', () => {
@@ -29,6 +39,8 @@ describe('parseLabParams', () => {
       profile: 'step-down',
       content: 'demo-2',
       run: 'E3-pixel-r1',
+      quality: 'saved',
+      cap: false,
     })
   })
 
@@ -69,6 +81,18 @@ describe('playbackSourceFor', () => {
       720: '/media/tos/ladder-2/ts/master-720p.m3u8?profile=outage',
     })
   })
+
+  it('session을 주면 모든 master 주소에 profile과 함께 sid를 붙인다(CONTRACT.md 7절)', () => {
+    const source = playbackSourceFor(parseLabParams('?engine=swap&ladder=2&profile=step-down'), 'abc123')
+    expect(source.master).toBe('/media/pattern/ladder-2/fmp4/master.m3u8?profile=step-down&sid=abc123')
+    expect(source.variants).toEqual({
+      1080: '/media/pattern/ladder-2/fmp4/master-1080p.m3u8?profile=step-down&sid=abc123',
+      720: '/media/pattern/ladder-2/fmp4/master-720p.m3u8?profile=step-down&sid=abc123',
+    })
+    expect(playbackSourceFor(parseLabParams('?subs=hls'), 'abc123').master).toBe(
+      '/media/pattern/ladder-4/fmp4/master-subs.m3u8?sid=abc123',
+    )
+  })
 })
 
 describe('labHref', () => {
@@ -80,10 +104,22 @@ describe('labHref', () => {
       './lab.html?engine=hlsjs&subs=custom&lang=KO',
     )
     expect(labHref({ engine: 'hlsjs', lang: null, cap: true })).toBe('./lab.html?engine=hlsjs&lang=off&cap=1')
+    expect(labHref({ engine: 'hlsjs', cap: false, quality: 'saved' })).toBe('./lab.html?engine=hlsjs')
+    expect(labHref({ engine: 'hlsjs', quality: 'saved' }, ['quality'])).toBe('./lab.html?engine=hlsjs&quality=saved')
+    expect(labHref({ engine: 'hlsjs', quality: 720 })).toBe('./lab.html?engine=hlsjs&quality=720')
   })
 
   it('만든 링크를 다시 읽으면 같은 값', () => {
-    const href = labHref({ engine: 'swap', ladder: '2', subs: 'hls', lang: 'JA', profile: 'lte-trace', run: 'E5-a' })
+    const href = labHref({
+      engine: 'swap',
+      ladder: '2',
+      subs: 'hls',
+      lang: 'JA',
+      profile: 'lte-trace',
+      run: 'E5-a',
+      quality: 'auto',
+      cap: true,
+    })
     expect(parseLabParams(new URL(href, 'http://x/').search)).toMatchObject({
       engine: 'swap',
       ladder: '2',
@@ -91,6 +127,8 @@ describe('labHref', () => {
       lang: 'JA',
       profile: 'lte-trace',
       run: 'E5-a',
+      quality: 'auto',
+      cap: true,
     })
   })
 })

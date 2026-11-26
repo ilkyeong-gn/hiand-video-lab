@@ -40,8 +40,16 @@ export class FakeVideo extends EventTarget {
     this.paused = true
   }
 
+  /** 다음 play()를 이 오류로 거부한다(한 번) */
+  rejectNextPlay: unknown = null
+
   play(): Promise<void> {
     this.playCalls++
+    if (this.rejectNextPlay !== null) {
+      const err = this.rejectNextPlay
+      this.rejectNextPlay = null
+      return Promise.reject(err)
+    }
     this.paused = false
     return Promise.resolve()
   }

@@ -16,8 +16,9 @@ import {
 } from '../shared/contract.ts'
 import { cueEventToBeacon, engineEventToBeacon, epochMs, levelReporter } from './beacon.ts'
 import { type L3Modules, loadL3 } from './l3.ts'
+import { DroppedFramesReporter, FirstFrameTimer, isAutoplayBlocked, playErrorDetail } from './metrics.ts'
 import { hasExplicitLanguage, parseLabParams, playbackSourceFor } from './params.ts'
-import { parseQuality, parseStoredLanguage, readStored, writeStored } from './storage.ts'
+import { initialQuality, parseStoredLanguage, readStored, writeStored } from './storage.ts'
 
 type Mode = 'smooth' | 'immediate'
 type Orientation = 'landscape' | 'portrait' | 'auto'
@@ -43,7 +44,7 @@ declare global {
 
 const query = new URLSearchParams(location.search)
 const params = parseLabParams(query)
-const cap = query.get('cap') === '1'
+const cap = params.cap ?? false
 const session = newSessionId()
 const engine = createEngine(params.engine, {
   capLevelToPlayerSize: cap,
@@ -58,9 +59,17 @@ let hud: HudSink | undefined
 let beacon: BeaconSender | undefined
 let renderer: SubtitleRenderer | null = null
 
-const stats = { engineHeight: 0, stallCount: 0, stallMs: 0, lastDropped: -1 }
-let loadStartedAt = 0
-let firstFrameSent = false
+const stats = { engineHeight: 0, stallCount: 0, stallMs: 0 }
+const firstFrame = new FirstFrameTimer()
+const frames = new DroppedFramesReporter(
+  () => {
+    const quality = video.getVideoPlaybackQuality?.()
+    return quality ? { dropped: quality.droppedVideoFrames, total: quality.totalVideoFrames } : null
+  },
+  (counts) => record({ ...base(), type: 'droppedFrames', dropped: counts.dropped, total: counts.total }),
+)
+/** 엔진이 fatal 오류를 냈다. 재생을 시작하지 않고, 화면의 오류 문구를 다른 안내로 덮지 않는다 */
+let fatalError: string | null = null
 
 const debug: LabDebug = { params, session, engine, video, events, l3Missing: [], ready: false }
 window.__lab = debug
@@ -90,29 +99,38 @@ async function main(): Promise<void> {
   wireVideoEvents()
   wireOrientation()
 
-  const savedQuality = parseQuality(readStored(STORAGE_KEYS.quality))
-  if (manualLevels && savedQuality !== null && savedQuality !== 'auto') {
+  // quality=saved(기본)일 때만 저장값을 읽는다. ABR 실험 링크는 quality=auto를 명시한다.
+  const start = initialQuality(params.quality, () => readStored(STORAGE_KEYS.quality))
+  if (manualLevels && start.choice !== 'auto') {
     // 로드 전에 고르면 엔진이 첫 세그먼트부터 그 화질을 쓴다.
-    engine.setLevel(savedQuality, 'smooth')
-    record({ ...base(), type: 'levelRequested', choice: savedQuality, mode: 'smooth' })
-    record({ ...base(), type: 'note', text: `restored quality ${savedQuality}` })
+    engine.setLevel(start.choice, 'smooth')
+    record({ ...base(), type: 'levelRequested', choice: start.choice, mode: 'smooth' })
+    record({ ...base(), type: 'note', text: `initial quality ${start.choice} (${start.from})` })
   }
 
   const contentPromise = fetchSubtitleTracks(params.content)
-  loadStartedAt = performance.now()
+  let loaded = true
   try {
-    await engine.load(video, playbackSourceFor(params))
+    await engine.load(video, playbackSourceFor(params, session))
   } catch (err) {
     // 엔진이 error 이벤트를 이미 냈다. 화면에만 남긴다.
-    setStatus(`load 실패: ${err instanceof Error ? err.message : String(err)}`)
+    loaded = false
+    fatalError ??= `load 실패: ${err instanceof Error ? err.message : String(err)}`
+    setStatus(fatalError)
   }
   renderQuality()
 
-  renderer = await attachSubtitles(l3, await contentPromise)
-
   setInterval(updateHud, 500)
-  setInterval(sendDroppedFrames, 10_000)
+  setInterval(() => frames.tick(), 10_000)
   updateHud()
+
+  // load 실패나 hlsjs-mms 미지원이면 재생을 시작하지 않는다(거짓 autoplay blocked를 남기지 않게).
+  if (!loaded || fatalError) {
+    record({ ...base(), type: 'note', text: `playback not started: ${fatalError ?? 'load failed'}` })
+    debug.ready = true
+    return
+  }
+  renderer = await attachSubtitles(l3, await contentPromise)
   debug.ready = true
   startPlayback()
 }
@@ -147,17 +165,21 @@ function wireEngineEvents(): void {
     if (event.type === 'levelSwitched') stats.engineHeight = event.height
     if (event.type === 'stall' && event.phase === 'start') stats.stallCount++
     if (event.type === 'stall' && event.phase === 'end') stats.stallMs += event.durationMs ?? 0
-    if (event.type === 'error' && event.fatal) setStatus(`오류: ${event.detail}`)
+    if (event.type === 'error' && event.fatal) {
+      fatalError = `오류: ${event.detail}`
+      setStatus(fatalError)
+    }
     record(engineEventToBeacon(event, base(event.at), engine.kind))
     if (event.type === 'levelSwitched') markQuality()
   })
 }
 
 function wireVideoEvents(): void {
+  // 첫 프레임 기준은 video.play()를 부른 순간. 자동 재생이 막히면 사용자가 재생을 누른 순간(play 이벤트)이다.
+  video.addEventListener('play', () => firstFrame.played())
   video.addEventListener('playing', () => {
-    if (firstFrameSent) return
-    firstFrameSent = true
-    record({ ...base(), type: 'firstFrame', ms: Math.round(performance.now() - loadStartedAt) })
+    const ms = firstFrame.playing()
+    if (ms !== null) record({ ...base(), type: 'firstFrame', ms })
   })
   // hls.js는 엔진이 말하는 화질과 화면의 videoHeight를 따로 남긴다(native·swap은 엔진 이벤트가 곧 videoHeight).
   if (levelReporter(engine.kind) === 'engine') {
@@ -172,22 +194,24 @@ function wireVideoEvents(): void {
       })
     })
   }
-  video.addEventListener('ended', sendDroppedFrames)
-  window.addEventListener('pagehide', sendDroppedFrames)
-}
-
-function sendDroppedFrames(): void {
-  const quality = video.getVideoPlaybackQuality?.()
-  if (!quality || quality.droppedVideoFrames === stats.lastDropped) return
-  stats.lastDropped = quality.droppedVideoFrames
-  record({ ...base(), type: 'droppedFrames', dropped: quality.droppedVideoFrames, total: quality.totalVideoFrames })
+  // 끝날 때는 값이 같아도 최종값(total 포함)을 보낸다.
+  video.addEventListener('ended', () => frames.final())
+  window.addEventListener('pagehide', () => frames.final())
 }
 
 function startPlayback(): void {
+  firstFrame.requested()
   video.play().catch((err: unknown) => {
-    const name = err instanceof Error ? err.name : String(err)
-    record({ ...base(), type: 'note', text: `autoplay blocked: ${name}` })
-    setStatus('자동 재생이 막혔다. 영상의 재생 버튼을 누른다.')
+    if (isAutoplayBlocked(err)) {
+      firstFrame.blocked()
+      record({ ...base(), type: 'note', text: 'autoplay blocked: NotAllowedError' })
+      if (!fatalError) setStatus('자동 재생이 막혔다. 영상의 재생 버튼을 누른다.')
+      return
+    }
+    // 그 밖의 거부(NotSupportedError, AbortError …)는 오류로 남기고 화면에도 그대로 보인다.
+    const detail = playErrorDetail(err)
+    record({ ...base(), type: 'error', fatal: false, detail })
+    if (!fatalError) setStatus(`재생 실패: ${detail}`)
   })
 }
 
@@ -230,7 +254,8 @@ function chooseQuality(choice: LevelChoice): void {
   const mode = selectedMode()
   record({ ...base(), type: 'levelRequested', choice, mode })
   engine.setLevel(choice, mode)
-  save(STORAGE_KEYS.quality, String(choice))
+  // quality=saved로 연 화면에서만 저장한다. 다른 실험의 선택이 E7 저장값을 바꾸지 않게.
+  if (params.quality === 'saved') save(STORAGE_KEYS.quality, String(choice))
   markQuality()
 }
 
@@ -327,7 +352,7 @@ function updateHud(): void {
   const rows: [string, string][] = [
     ['run', params.run],
     ['engine', `${engine.kind}${cap ? ' (cap)' : ''} · subs=${params.subs}`],
-    ['choice', String(engine.currentChoice())],
+    ['choice', `${engine.currentChoice()} (quality=${params.quality})`],
     ['level', stats.engineHeight ? `${stats.engineHeight}p` : '-'],
     ['video', `${video.videoWidth}x${video.videoHeight}`],
     ['buffer', `${bufferAhead().toFixed(1)}s`],
@@ -383,7 +408,7 @@ function buildUi() {
   const meta = el(
     'p',
     { class: 'meta' },
-    `run=${params.run} · engine=${params.engine} · ladder-${params.ladder}/${params.segments} · profile=${params.profile} · `,
+    `run=${params.run} · engine=${params.engine}${cap ? ' cap' : ''} · ladder-${params.ladder}/${params.segments} · profile=${params.profile} · quality=${params.quality} · `,
     el('a', { href: './' }, '실행 순서표'),
   )
   quality.hidden = true

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { STORAGE_KEYS } from '../shared/contract.ts'
-import { parseQuality, parseStoredLanguage, readStored, writeStored } from './storage.ts'
+import { initialQuality, parseQuality, parseStoredLanguage, readStored, writeStored } from './storage.ts'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -30,6 +30,22 @@ describe('storage', () => {
     expect(parseQuality('240')).toBeNull()
     expect(parseQuality('')).toBeNull()
     expect(parseQuality(null)).toBeNull()
+  })
+
+  it('initialQuality: quality=saved(기본)일 때만 저장값을 읽는다', () => {
+    let reads = 0
+    const saved720 = () => {
+      reads++
+      return '720'
+    }
+    expect(initialQuality('saved', saved720)).toEqual({ choice: 720, from: 'saved' })
+    expect(initialQuality(undefined, saved720)).toEqual({ choice: 720, from: 'saved' })
+    expect(reads).toBe(2)
+    expect(initialQuality('auto', saved720)).toEqual({ choice: 'auto', from: 'query' })
+    expect(initialQuality(480, saved720)).toEqual({ choice: 480, from: 'query' })
+    expect(reads).toBe(2)
+    expect(initialQuality('saved', () => null)).toEqual({ choice: 'auto', from: 'default' })
+    expect(initialQuality('saved', () => 'garbage')).toEqual({ choice: 'auto', from: 'default' })
   })
 
   it('parseStoredLanguage: off는 null, 모르는 값은 undefined', () => {
