@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest'
+import type { EngineEvent, PlaybackSource } from '../shared/contract.ts'
+import { FakeVideo, SEED_MASTER } from './fake-video.ts'
+import { createSwapEngine } from './swap.ts'
+
+const SOURCE: PlaybackSource = {
+  master: '/media/pattern/ladder-4/fmp4/master.m3u8',
+  variants: {
+    1080: '/media/pattern/ladder-4/fmp4/master-1080p.m3u8',
+    720: '/media/pattern/ladder-4/fmp4/master-720p.m3u8',
+    480: '/media/pattern/ladder-4/fmp4/master-480p.m3u8',
+    360: '/media/pattern/ladder-4/fmp4/master-360p.m3u8',
+  },
+}
+
+async function setup(source: PlaybackSource = SOURCE) {
+  const engine = createSwapEngine(async () => SEED_MASTER)
+  const video = new FakeVideo()
+  const events: EngineEvent[] = []
+  engine.on((event) => events.push(event))
+  return { engine, video, events, load: () => engine.load(video.asVideo(), source) }
+}
+
+describe('swap engine', () => {
+  it('load: auto는 master, levels는 variants와 BANDWIDTH', async () => {
+    const { engine, video, load } = await setup()
+    await load()
+    expect(video.src).toBe(SOURCE.master)
+    expect(engine.currentChoice()).toBe('auto')
+    expect(engine.levels()).toEqual([
+      { index: 0, height: 1080, bitrate: 6135114 },
+      { index: 1, height: 720, bitrate: 3135110 },
+      { index: 2, height: 480, bitrate: 1335102 },
+      { index: 3, height: 360, bitrate: 834901 },
+    ])
+  })
+
+  it('재생 중 바꾸면 위치·재생 상태를 저장했다가 loadedmetadata에서 되살린다', async () => {
+    const { engine, video, events, load } = await setup()
+    await load()
+    video.fire('playing')
+    video.paused = false
+    video.currentTime = 3.2
+    events.length = 0
+
+    engine.setLevel(720)
+    expect(video.src).toBe(SOURCE.variants![720])
+    expect(engine.currentChoice()).toBe(720)
+    expect(events).toMatchObject([{ type: 'stall', phase: 'start' }])
+
+    video.videoHeight = 720
+    video.fire('resize') // 되살리는 중의 resize는 바로 알리지 않는다
+    video.fire('loadedmetadata')
+    expect(video.currentTime).toBe(3.2)
+    expect(video.playCalls).toBe(1)
+    expect(events).toHaveLength(1)
+
+    video.fire('seeked')
+    expect(events[1]).toMatchObject({ type: 'levelSwitched', height: 720, auto: false })
+    video.fire('playing')
+    expect(events[2]).toMatchObject({ type: 'stall', phase: 'end' })
+  })
+
+  it('멈춘 상태에서 바꾸면 끊김을 세지 않고 재생하지 않는다', async () => {
+    const { engine, video, events, load } = await setup()
+    await load()
+    video.currentTime = 5
+    engine.setLevel(480)
+    video.videoHeight = 480
+    video.fire('loadedmetadata')
+    video.fire('seeked')
+    expect(video.playCalls).toBe(0)
+    expect(video.currentTime).toBe(5)
+    expect(events).toEqual([expect.objectContaining({ type: 'levelSwitched', height: 480 })])
+  })
+
+  it('바꾸는 중에 또 눌러도 처음 위치를 쓴다', async () => {
+    const { engine, video, load } = await setup()
+    await load()
+    video.paused = false
+    video.currentTime = 7.5
+    engine.setLevel(720)
+    engine.setLevel(360) // 새 src라 currentTime은 0
+    video.fire('loadedmetadata')
+    expect(video.src).toBe(SOURCE.variants![360])
+    expect(video.currentTime).toBe(7.5)
+  })
+
+  it('auto로 돌아가면 master를 쓰고, auto의 resize는 levelSwitched(auto)로 낸다', async () => {
+    const { engine, video, events, load } = await setup()
+    await load()
+    engine.setLevel(720)
+    video.fire('loadedmetadata')
+    engine.setLevel('auto')
+    expect(video.src).toBe(SOURCE.master)
+    video.fire('loadedmetadata')
+    events.length = 0
+    video.videoHeight = 1080
+    video.fire('resize')
+    expect(events).toEqual([expect.objectContaining({ type: 'levelSwitched', height: 1080, auto: true })])
+  })
+
+  it('load 전에 고르면 그 화질의 재생목록으로 시작한다', async () => {
+    const { engine, video, load } = await setup()
+    engine.setLevel(480)
+    await load()
+    expect(video.src).toBe(SOURCE.variants![480])
+    expect(engine.currentChoice()).toBe(480)
+  })
+
+  it('없는 화질은 바꾸지 않고 non-fatal error를 낸다', async () => {
+    const { engine, video, events, load } = await setup({ master: SOURCE.master, variants: { 1080: 'a', 720: 'b' } })
+    await load()
+    engine.setLevel(360)
+    expect(video.src).toBe(SOURCE.master)
+    expect(engine.currentChoice()).toBe('auto')
+    expect(engine.levels().map((level) => level.height)).toEqual([1080, 720])
+    expect(events).toEqual([expect.objectContaining({ type: 'error', fatal: false })])
+  })
+})
