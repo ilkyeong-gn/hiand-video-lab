@@ -1,0 +1,9 @@
+node_modules/
+dist/
+media/
+.seed-media/
+results/*.jsonl
+results/recordings/
+test-results/
+playwright-report/
+.DS_Store

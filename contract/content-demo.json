@@ -1,0 +1,15 @@
+{
+  "content": {
+    "playbackUrl": "/media/pattern/ladder-4/fmp4/master.m3u8",
+    "playbackType": "HLS",
+    "isLiveReplay": true,
+    "subtitles": [
+      { "language": "KO", "url": "/media/subtitles/ko.vtt", "source": "UPLOADED" },
+      { "language": "EN", "url": "/media/subtitles/en.vtt", "source": "UPLOADED" },
+      { "language": "JA", "url": "/media/subtitles/ja.vtt", "source": "UPLOADED" },
+      { "language": "ZH_HANS", "url": "/media/subtitles/zh-hans.vtt", "source": "UPLOADED" },
+      { "language": "ZH_HANT", "url": "/media/subtitles/zh-hant.vtt", "source": "UPLOADED" },
+      { "language": "ES", "url": "/media/subtitles/es.vtt", "source": "UPLOADED" }
+    ]
+  }
+}

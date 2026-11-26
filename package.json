@@ -1,0 +1,34 @@
+{
+  "name": "hiand-video-lab",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "HIAND-1518: 영상 화질 선택·자동 번역 자막 웹뷰 검증 데모 (버리는 코드)",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "serve": "node origin/server.mjs",
+    "test": "vitest run",
+    "test:origin": "node --test origin/",
+    "e2e": "playwright test",
+    "typecheck": "tsc --noEmit",
+    "seed": "bash scripts/make-seed.sh",
+    "fixtures:sources": "bash fixtures/make-sources.sh",
+    "fixtures:ladder": "bash fixtures/make-ladder.sh",
+    "fixtures": "pnpm fixtures:sources && pnpm fixtures:ladder",
+    "summarize": "node results/summarize.mjs"
+  },
+  "dependencies": {
+    "hls.js": "1.7.4"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "24.19.4",
+    "jsdom": "31.0.1",
+    "typescript": "5.9.3",
+    "vite": "8.3.8",
+    "vitest": "5.1.2"
+  },
+  "packageManager": "pnpm@12.11.2"
+}
