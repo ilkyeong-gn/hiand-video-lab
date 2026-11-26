@@ -8,6 +8,13 @@ import { nextRequestLog, startLab } from './helpers.mjs'
 import { describeMediaPath, parseCmcd, propagateQuery } from './server.mjs'
 
 const ROOT = join(fileURLToPath(import.meta.url), '..', '..')
+
+/** fetch 오류의 cause 사슬에 EPIPE나 ECONNRESET이 있어야 한다(서버가 먼저 닫은 경우) */
+function assertClosedByServer(err) {
+  const codes = []
+  for (let e = err; e; e = e.cause) if (e.code) codes.push(e.code)
+  assert.ok(codes.some((c) => c === 'EPIPE' || c === 'ECONNRESET'), `unexpected error ${err} (codes: ${codes.join(', ') || 'none'})`)
+}
 let t
 
 before(async () => {
@@ -335,12 +342,25 @@ describe('빈 쿼리와 이상한 입력에 죽지 않는다', () => {
   test('1MB 넘는 비콘은 413, 뒤 청크는 버리고 서버는 계속 산다', async () => {
     const before = readFileSync(t.resultsFile('beacons.jsonl'), 'utf8')
     const big = `${JSON.stringify({ run: 'big', session: 's', t: 1, type: 'note', text: 'x'.repeat(2 * 1024 * 1024) })}\n`
-    const res = await fetch(`${t.base}/beacon`, { method: 'POST', body: big })
-    assert.equal(res.status, 413)
-    await res.text()
+    // 서버가 413을 보내고 연결을 닫는 순간 업로드가 아직 진행 중이면 클라이언트는 응답 대신
+    // EPIPE·ECONNRESET을 볼 수 있다(타이밍에 따라 다름). 어느 쪽이든 허용한다.
+    const outcome = await fetch(`${t.base}/beacon`, { method: 'POST', body: big }).then(
+      async (res) => {
+        await res.text().catch((err) => assertClosedByServer(err))
+        return `status ${res.status}`
+      },
+      (err) => {
+        assertClosedByServer(err)
+        return 'connection closed'
+      },
+    )
+    console.log(`  big beacon: ${outcome}`)
+    assert.ok(['status 413', 'connection closed'].includes(outcome), outcome)
     assert.equal(readFileSync(t.resultsFile('beacons.jsonl'), 'utf8'), before)
+    // 같은 서버가 살아 있고 정상 비콘을 받는다
     const ok = await fetch(`${t.base}/beacon`, { method: 'POST', body: '{"run":"after","session":"s","t":2,"type":"note","text":"ok"}' })
     assert.equal(ok.status, 204)
+    assert.equal(t.lastLine('beacons.jsonl').run, 'after')
   })
 })
 
