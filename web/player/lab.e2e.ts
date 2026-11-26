@@ -293,15 +293,23 @@ test('끝나면 떨어진 프레임 최종값을 보낸다(값이 같아도)', a
   expect((dropped.at(-1) as { total: number }).total).toBeGreaterThan(0)
 })
 
-test('HUD 안의 요소는 눌린다(빈 자리는 영상으로 넘긴다)', async ({ page }) => {
+test('L3 HUD의 접기/펼치기 버튼이 눌린다(빈 자리는 영상으로 넘긴다)', async ({ page }) => {
   await openLab(page, 'engine=native&subs=none&run=e2e-hud&quality=auto')
-  await page.evaluate(() => {
-    const button = document.createElement('button')
-    button.textContent = 'HUD 접기'
-    button.addEventListener('click', () => (button.dataset.clicked = 'yes'))
-    document.querySelector('[data-role="hud"]')!.append(button)
-  })
-  await page.locator('[data-role="hud"] button').click({ timeout: 3_000 })
-  await expect(page.locator('[data-role="hud"] button')).toHaveAttribute('data-clicked', 'yes')
+  // L3(web/hud)가 그린 진짜 HUD. 처음에는 접혀 있다.
+  const bar = page.locator('[data-role="hud"] .lab-hud-bar')
+  const panel = page.locator('[data-role="hud"] .lab-hud-panel')
+  await expect(bar).toHaveAttribute('aria-expanded', 'false')
+  await expect(panel).toBeHidden()
+
+  await bar.click({ timeout: 3_000 })
+  await expect(bar).toHaveAttribute('aria-expanded', 'true')
+  await expect(panel).toBeVisible()
+  await expect(page.locator('[data-role="hud"] [data-lab-hud]')).toHaveAttribute('data-expanded', 'true')
+
+  await bar.click({ timeout: 3_000 })
+  await expect(bar).toHaveAttribute('aria-expanded', 'false')
+  await expect(panel).toBeHidden()
+
+  // 컨테이너 자체는 클릭을 영상으로 넘긴다
   expect(await page.evaluate(() => getComputedStyle(document.querySelector('[data-role="hud"]')!).pointerEvents)).toBe('none')
 })
