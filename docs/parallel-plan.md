@@ -188,3 +188,4 @@ hc ls --all                            # 남은 터미널 점검 (docs/05 §4 5�
 - 기기는 시뮬레이터다. iOS는 iOS 27.0 시뮬레이터 하나뿐이다. iOS 15~17.0(MMS 없음)은 알려진 사실로 대신하고, `swap`은 iOS 27에서 시험한다. Android는 연결된 실기기가 없어 에뮬레이터(Pixel_10a)를 쓴다.
 - 이 ffmpeg 9.1 빌드에는 `drawtext`가 없다. 렌디션 표시는 색 상자(1080p 빨강, 720p 초록, 480p 파랑, 360p 노랑)로, 시간은 `testsrc` 타임스탬프로 바꿨다.
 - L2·L3가 L1을 기다리지 않도록 dev/preview 서버(`vite.config.ts`)가 `/media`, `/api/contents/:id`, `/beacon`을 흉내 내고, 12초 씨앗 미디어(`pnpm seed`)를 각 worktree에 미리 만들어 뒀다.
+- **리뷰어를 Codex에서 agy(Antigravity CLI 1.5.17)로 바꿨다(사용자 요청).** `scripts/review-lane.sh`가 diff를 `~/.herdr/worktrees/hiand-video-lab/_reviews/<lane>.diff`로 뽑고, `agy --mode plan --sandbox -p`(읽기 전용, 비대화형)로 리뷰해 `<lane>.review.md`에 남긴다. agy 비대화형은 셸 명령이 자동 거부되므로 diff는 파일로 준다. 모델은 agy 기본 설정(Gemini 4 Neon XHigh)이다. `hc run --bg --name rv-<lane>`으로 **라벨 없이** 띄운다. 라벨을 붙이면 Space에 탭이 생기고, 그 탭을 닫으면 리뷰도 끝난다(2026-11-26 첫 리뷰가 이렇게 끝났다). 끝나면 감독자에게 종료 알림이 온다. `lab-reviewer`(Codex) 템플릿은 지웠다.
