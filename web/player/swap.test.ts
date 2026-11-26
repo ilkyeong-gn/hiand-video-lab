@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { EngineEvent, PlaybackSource } from '../shared/contract.ts'
 import { FakeVideo, SEED_MASTER } from './fake-video.ts'
 import { createSwapEngine } from './swap.ts'
@@ -22,6 +22,32 @@ async function setup(source: PlaybackSource = SOURCE) {
 }
 
 describe('swap engine', () => {
+  it('seeked가 8초 안에 오지 않으면 복원을 끝내고 오류를 남긴다(영구 정지 방지)', async () => {
+    vi.useFakeTimers()
+    try {
+      const { engine, video, events, load } = await setup()
+      await load()
+      video.fire('playing')
+      video.paused = false
+      video.currentTime = 5
+      engine.setLevel(1080)
+      video.videoHeight = 1080
+      video.fire('loadedmetadata')
+      events.length = 0
+      vi.advanceTimersByTime(8_000)
+      expect(events).toMatchObject([
+        { type: 'error', fatal: false, detail: 'swap seek timeout after 8000ms' },
+        { type: 'levelSwitched', height: 1080, auto: false },
+      ])
+      // 끝난 뒤에는 다음 교체가 새로 시작된다
+      engine.setLevel('auto')
+      expect(video.src).toBe(SOURCE.master)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+
   it('load: auto는 master, levels는 variants와 BANDWIDTH', async () => {
     const { engine, video, load } = await setup()
     await load()
@@ -35,7 +61,7 @@ describe('swap engine', () => {
     ])
   })
 
-  it('재생 중 바꾸면 위치·재생 상태를 저장했다가 loadedmetadata에서 위치를 옮기고 seeked 뒤에 재생한다', async () => {
+  it('재생 중 바꾸면 위치·재생 상태를 저장했다가 loadedmetadata에서 위치를 옮기고 곧바로 재생한다(iOS 교착 방지)', async () => {
     const { engine, video, events, load } = await setup()
     await load()
     video.fire('playing')
@@ -50,13 +76,14 @@ describe('swap engine', () => {
 
     video.videoHeight = 720
     video.fire('resize') // 되살리는 중의 resize는 바로 알리지 않는다
+    expect(video.playCalls).toBe(0) // src만 바꾼 때는 아직 재생하지 않는다(0초 프레임이 뜨지 않게)
     video.fire('loadedmetadata')
-    expect(video.currentTime).toBe(3.2)
-    expect(video.playCalls).toBe(0) // 0초에서 먼저 재생하지 않는다
+    expect(video.currentTime).toBe(3.2) // 위치를 먼저 옮기고
+    expect(video.playCalls).toBe(1) // 곧바로 재생한다. iOS는 play가 있어야 세그먼트를 받아 seeked에 이른다
     expect(events).toHaveLength(1)
 
     video.fire('seeked')
-    expect(video.playCalls).toBe(1)
+    expect(video.playCalls).toBe(1) // seeked에서 다시 부르지 않는다
     expect(events[1]).toMatchObject({ type: 'levelSwitched', height: 720, auto: false })
     video.fire('playing')
     expect(events[2]).toMatchObject({ type: 'stall', phase: 'end' })
