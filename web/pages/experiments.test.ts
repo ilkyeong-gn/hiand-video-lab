@@ -66,7 +66,7 @@ describe('P0 실행 순서표', () => {
     expect(engines('E2a')).toEqual(new Set(['hlsjs-mms']))
     expect(engines('E2b')).toEqual(new Set(['swap']))
     expect(engines('E3')).toEqual(new Set(['hlsjs']))
-    expect(new Set(byId.E4!.conditions.map((condition) => condition.params.subs))).toEqual(new Set(['native', 'custom', 'hls']))
+    expect(new Set(byId.E4!.conditions.map((condition) => condition.params.subs))).toEqual(new Set(['native', 'custom', 'hls', 'frame']))
     expect(new Set(byId.E5!.conditions.map((condition) => condition.params.ladder))).toEqual(new Set(['2', '4']))
     expect(query(conditionHref(byId.E3!, byId.E3!.conditions[2]!, '')).get('cap')).toBe('1')
     // E7은 저장값을 보므로 링크에 lang을 넣지 않는다

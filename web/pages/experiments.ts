@@ -21,7 +21,7 @@ export interface Experiment {
   conditions: ExperimentCondition[]
 }
 
-const SUBS: Exclude<SubsKind, 'none'>[] = ['native', 'custom', 'hls']
+const SUBS: Exclude<SubsKind, 'none'>[] = ['native', 'custom', 'hls', 'frame'] // frame: P3 추가(감독자)
 const E4_ENGINES: { engine: EngineKind; label: string }[] = [
   { engine: 'hlsjs', label: 'Android' },
   { engine: 'native', label: 'iOS 자동' },

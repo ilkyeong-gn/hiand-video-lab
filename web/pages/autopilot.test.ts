@@ -37,11 +37,11 @@ describe('parseAutopilot', () => {
 describe('buildSteps', () => {
   it('suite 순서대로, 엔진으로 거르고, 반복마다 run이 다르다', () => {
     const steps = buildSteps({ suite: ['E3', 'E4'], engines: ['hlsjs'], reps: 2, dur: 90, tag: 'sim' })
-    // E3 hlsjs 3조건 + E4 hlsjs 3조건, 각 2회
-    expect(steps).toHaveLength(12)
+    // E3 hlsjs 3조건 + E4 hlsjs 4조건(native·custom·hls·frame), 각 2회
+    expect(steps).toHaveLength(14)
     expect(steps[0]!.label.startsWith('E3')).toBe(true)
     const runs = steps.map((s) => new URLSearchParams(s.href.split('?')[1]).get('run'))
-    expect(new Set(runs).size).toBe(12)
+    expect(new Set(runs).size).toBe(14)
     expect(steps.every((s) => s.href.includes('dur=90'))).toBe(true)
     expect(new URLSearchParams(steps[0]!.href.split('?')[1]).get('actions')).toBe('15:720,30:1080:i,45:480,60:720:i,75:auto')
   })
@@ -58,5 +58,11 @@ describe('buildSteps', () => {
     const href = stepHref(first!, autoHref(query, 1))
     const next = new URLSearchParams(href.split('?')[1]).get('next')
     expect(next).toBe('./auto.html?suite=E3&engines=hlsjs&reps=1&i=1')
+  })
+  it('subs로 자막 방식을 거른다', () => {
+    const steps = buildSteps({ suite: ['E2b', 'E4'], engines: ['swap'], reps: 1, dur: 60, tag: 't', subs: ['custom', 'frame'] })
+    // E2b swap custom 1 + E4 swap custom·frame 2
+    expect(steps.map((s) => s.label.split(' · ')[0])).toEqual(['E2b', 'E4', 'E4'])
+    expect(steps.every((s) => /subs=(custom|frame)/.test(s.href) || !s.href.includes('subs='))).toBe(true)
   })
 })

@@ -18,6 +18,8 @@ export interface AutoOptions {
   reps: number
   dur: number
   tag: string
+  /** 자막 방식으로 거르기(빈 배열이면 거르지 않음). 예: frame,custom */
+  subs?: string[]
 }
 
 export interface AutoStep {
@@ -41,6 +43,7 @@ export function parseAutoOptions(query: URLSearchParams): AutoOptions & { i: num
     reps: Math.floor(num('reps', 3, 1)),
     dur: num('dur', 90, 1),
     tag: (query.get('tag') ?? 'auto').trim() || 'auto',
+    subs: list('subs', ''),
     i: Math.floor(num('i', 0, 0)),
     wait: num('wait', 3, 0),
   }
@@ -54,6 +57,8 @@ export function buildSteps(opts: AutoOptions): AutoStep[] {
     for (const condition of experiment.conditions) {
       const engine = condition.params.engine ?? DEFAULT_PARAMS.engine
       if (!opts.engines.includes(engine)) continue
+      const subs = condition.params.subs ?? DEFAULT_PARAMS.subs
+      if (opts.subs?.length && !opts.subs.includes(subs)) continue
       for (let r = 1; r <= opts.reps; r++) {
         const extra = new URLSearchParams({ dur: String(opts.dur) })
         const actions = AUTO_ACTIONS[experiment.id]
