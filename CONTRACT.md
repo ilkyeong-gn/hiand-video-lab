@@ -73,3 +73,9 @@ hc send t1h "[<lane>] question: <질문 하나>"   # 보낸 뒤 그 질문에 �
 | L2 | `pnpm typecheck`, `pnpm test` 통과. `LAB_TEST_PORT=8282 pnpm e2e` 통과: `engine=hlsjs`에서 화질 4개 인식, 720 고정 후 `videoHeight`가 720, `auto` 복귀. `swap`이 화질을 바꾼 뒤 재생 위치를 0.5초 안으로 되살림 |
 | L3 | `pnpm typecheck`, `pnpm test` 통과(큐 시각·어긋남 계산). `LAB_TEST_PORT=8383 pnpm e2e` 통과: `subs-test.html`에서 `custom` 자막이 예정 시각 ±200ms 안에 보이고, 비콘 본문이 `BeaconEvent` 모양과 같음 |
 | L4 | 복제본에서 `flutter analyze lib/main_video_lab.dart` 통과. 실행 명령을 `video-lab/RUN.md`에 적음 |
+
+## 7. 계약 변경 기록
+
+- 2026-11-26: `LabParams`에 선택 필드 `quality`(`'saved'` | `LevelChoice`, 기본 `saved`)와 `cap`(기본 false)을 더했다. 쿼리 `quality=`, `cap=1`로 받는다. 이유는 player 리뷰다. ABR 실험이 저장된 수동 화질에 오염되고, `cap` 조건이 비콘에서 구분되지 않았다.
+- 2026-11-26: origin은 `?profile`이 붙은 `.m3u8`을 줄 때 안의 상대 URI에 같은 `profile`을 이어 붙인다(be-stub 구현).
+- 2026-11-26: 비콘 `cue`의 `offsetMs`는 phase와 관계없이 큐 시작 기준이다. 자막 어긋남 집계는 `shown`만 쓴다.

@@ -20,7 +20,11 @@ export interface LabParams {
   lang: ServiceLanguage | null // (KO). 'off'이면 null
   profile: ProfileName // (none). origin이 쿼리 profile로 대역폭을 정한다
   content: string // (demo). /api/contents/:content
-  run: string // (dev). 결과 묶음 ID, 예: E2a-sim-ios27-r1
+  run: string // (dev). 결과 묶음 ID. 실험 조건마다 달라야 한다, 예: E5-hlsjs-ladder2-stepdown-sim27-r1
+  /** (saved). 'saved'면 localStorage의 화질을 쓴다(E7). ABR 실험 링크는 'auto'를 명시해 저장값이 섞이지 않게 한다. 2026-11-26 추가 */
+  quality?: 'saved' | LevelChoice
+  /** (false). hls.js capLevelToPlayerSize. session 비콘에 남겨 조건을 구분한다. 2026-11-26 추가 */
+  cap?: boolean
 }
 
 // ── 재생 방식 (L2 player가 구현) ────────────────────────────────────────────
